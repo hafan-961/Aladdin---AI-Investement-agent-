@@ -1,10 +1,10 @@
 # 🧞 Aladdin – AI Investment Research Agent
 
-> A production-grade, Graham-style AI investment research agent that delivers detailed research reports with clear **Invest / Pass / Wait** decisions, grounded in Benjamin Graham's "The Intelligent Investor" principles.
+> A production-grade, Graham-style AI investment research agent that delivers detailed research reports with clear **Invest / Pass** decisions, grounded in Benjamin Graham's "The Intelligent Investor" principles.
 
 **Built for the InsideIIM × Altuni AI Labs Take-Home Assignment.**
 
-![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)
+![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-blue?logo=typescript)
 ![LangChain](https://img.shields.io/badge/LangChain-0.3-green?logo=chainlink)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-38bdf8?logo=tailwindcss)
@@ -14,21 +14,21 @@
 
 ## 📋 Overview
 
-Aladdin is a **multi-agent AI system** that performs comprehensive investment analysis by orchestrating specialized LangGraph nodes:
+Aladdin is a **multi-agent AI system** that performs comprehensive investment analysis by running four specialist analysts in parallel and handing their full reports to a final decision agent:
 
-1. **Data Fetcher** — Resolves company tickers, fetches financial metrics, profiles, and news via Finnhub API
+1. **Data Fetcher** — Works out which company was meant (even when misspelled), then fetches its profile, financial metrics, history, and news
 2. **Fundamental Analyst** — Evaluates against Graham's 10-point defensive investor checklist (P/E, P/B, D/E, current ratio, etc.)
-3. **Sentiment Analyst (Mr. Market)** — Analyzes news, social media, and search data to determine market emotional temperature
+3. **Sentiment Analyst (Mr. Market)** — Reads news and web search results to describe the market's emotional temperature
 4. **Geopolitics & Macro Analyst** — Assesses tariffs, regulations, government policies, and macroeconomic indicators via web search RAG
 5. **Valuation Expert** — Calculates intrinsic value using Graham's Revised Formula & simplified DCF, then computes Margin of Safety
-6. **Final Decision Maker** — Synthesizes all inputs into a hedge-fund-quality investment report with Invest/Pass/Wait verdict
+6. **Final Decision Maker** — Synthesizes all inputs into a hedge-fund-quality investment report with an Invest/Pass verdict
 
 ---
-### watch how it works
+### Watch how it works
 
 <p align="center">
   <a href="https://youtu.be/rpyksUb-5NY">
-    <img src="https://youtube.com" alt="Watch the video" width="560">
+    <img src="https://img.youtube.com/vi/rpyksUb-5NY/maxresdefault.jpg" alt="Watch the video" width="560">
   </a>
 </p>
 
@@ -37,13 +37,15 @@ Aladdin is a **multi-agent AI system** that performs comprehensive investment an
 
 ### Key Features
 
+- ⚡ **Parallel Agents**: All four analysts run at the same time, and one failing analyst never stops the others
+- ✍️ **Typo-Tolerant Search**: "appel" or "tata moters" still finds the right company, and unclear names get a "Did you mean…?" list
 - 🎯 **Graham Framework**: Margin of Safety, intrinsic value, Mr. Market sentiment, defensive vs. enterprising investor classification
-- 📊 **Visual Dashboard**: Metric cards, radar charts, sentiment gauge, risk heatmap, scenario analysis (Bull/Base/Bear)
+- 📊 **Visual Dashboard**: Metric cards, live price chart, revenue and earnings charts, sentiment gauge, risk heatmap, scenario analysis (Bull/Base/Bear)
 - 💬 **Chat Follow-up**: Session memory for asking Aladdin follow-up questions about any report
 - 📄 **PDF Export**: Download styled investment reports
 - 🔍 **RAG Pipeline**: Live web search for geopolitical and sentiment context
-- 🛡️ **Graceful Fallbacks**: Mock data ensures the app works without any API keys for demo purposes
-- ⚡ **Vercel-Ready**: Optimized for deployment on Vercel
+- 🛡️ **Layered Fallbacks**: A backup LLM provider, several market data sources, and template reports when no LLM is available
+- ☁️ **Vercel-Ready**: Optimized for deployment on Vercel
 
 ---
 
@@ -51,22 +53,25 @@ Aladdin is a **multi-agent AI system** that performs comprehensive investment an
 
 ### Prerequisites
 
-- **Node.js** ≥ 18.x
+- **Node.js** ≥ 20.9
 - **npm** ≥ 9.x
 
 ### Quick Start
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/your-username/alladin.git
-cd alladin
+git clone https://github.com/hafan-961/Aladdin---AI-Investement-agent-.git
+cd Aladdin---AI-Investement-agent-
 
 # 2. Install dependencies
 npm install --legacy-peer-deps
 
-# 3. Set up environment variables
-cp .env.example .env.local
-# Edit .env.local with your API keys (optional — app works with mock data)
+# 3. Create .env.local with your API keys
+cat > .env.local <<'ENV'
+OPENAI_API_KEY=your-openai-groq-or-gemini-key
+FINNHUB_API_KEY=your-finnhub-key
+TAVILY_API_KEY=your-tavily-key
+ENV
 
 # 4. Start the development server
 npm run dev
@@ -78,13 +83,17 @@ npm run dev
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `OPENAI_API_KEY` | **Recommended** | OpenAI API key for GPT-4o/GPT-4o-mini LLM analysis |
-| `LLM_MODEL` | Optional | Model name (default: `gpt-4o-mini`) |
-| `FINNHUB_API_KEY` | Optional | Finnhub API for live financial data |
-| `TAVILY_API_KEY` | Optional | Tavily API for web search RAG |
-| `ALPHA_VANTAGE_API_KEY` | Optional | Alpha Vantage as secondary data source |
+| `OPENAI_API_KEY` | **Recommended** | Key for the main LLM. OpenAI, Groq (`gsk_…`) and Google Gemini keys all work; the provider is detected from the key |
+| `OPENAI_BASE_URL` / `LLM_MODEL` | Optional | Override the detected endpoint or model |
+| `LLM_FALLBACK_API_KEY` | Optional | Second LLM provider, used when the first one fails (rejected key, rate limit, outage, timeout) |
+| `LLM_FALLBACK_BASE_URL` / `LLM_FALLBACK_MODEL` | Optional | Override the detected endpoint or model of the second provider |
+| `FINNHUB_API_KEY` | Optional | US company profiles and metrics, plus backup quotes and company search |
+| `TAVILY_API_KEY` | Optional | Web search for the RAG steps (Google News is used without it) |
+| `CORPORATE_BOND_YIELD` | Optional | AAA bond yield for the Graham formula (default: `4.4`) |
 
-> **Note**: Without API keys, Aladdin uses comprehensive mock data with realistic values for Apple, Tesla, and Reliance Industries. The full experience requires at minimum an `OPENAI_API_KEY`.
+> **Note**: Market data is fetched live and needs no key. Without a working LLM key the numbers are still calculated, but the written analysis comes from built-in templates instead of AI.
+
+LLM calls can be traced with Datadog LLM Observability: set the `DD_*` variables in `.env.local` and start the app with `npm run dev:trace`.
 
 ### Deploy to Vercel
 
@@ -100,37 +109,41 @@ vercel deploy  # Deploy to Vercel (set env vars in Vercel dashboard)
 ### Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
+┌──────────────────────────────────────────────────────────────┐
 │                     Next.js Frontend                         │
-│  ┌──────────┐  ┌──────────────┐  ┌──────────────────────┐  │
-│  │  Search   │  │  Dashboard   │  │   Chat Sidebar       │  │
-│  │  Hero     │  │  (Tabs)      │  │   (Session Memory)   │  │
-│  └──────────┘  └──────────────┘  └──────────────────────┘  │
-├─────────────────────────────────────────────────────────────┤
+│  ┌──────────┐  ┌──────────────┐  ┌──────────────────────┐    │
+│  │  Search   │  │  Dashboard   │  │   Chat Sidebar       │   │
+│  │  Hero     │  │  (Tabs)      │  │   (Session Memory)   │   │
+│  └──────────┘  └──────────────┘  └──────────────────────┘    │
+├──────────────────────────────────────────────────────────────┤
 │                    API Routes                                │
-│       /api/analyze              /api/chat                    │
-├─────────────────────────────────────────────────────────────┤
-│                 LangGraph Agent Pipeline                     │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │  START → Data Fetcher                                │   │
-│  │           ├→ Fundamental Analyst (Graham Checklist)   │   │
-│  │           ├→ Sentiment Analyst (Mr. Market)          │   │
-│  │           ├→ Geopolitics Analyst (Macro/RAG)         │   │
-│  │           └→ Valuation Expert (Graham Formula/DCF)   │   │
-│  │                       ↓ Join                         │   │
-│  │             Decision Maker → END                     │   │
-│  └──────────────────────────────────────────────────────┘   │
-├─────────────────────────────────────────────────────────────┤
+│    /api/analyze    /api/chat    /api/chart    /api/quotes    │
+├──────────────────────────────────────────────────────────────┤
+│                    Agent Pipeline                            │
+│  ┌──────────────────────────────────────────────────────┐    │
+│  │  START → Company Resolver → Data Fetcher             │    │
+│  │           ├→ Fundamental Analyst (Graham Checklist)  │    │
+│  │           ├→ Sentiment Analyst (Mr. Market)          │    │
+│  │           ├→ Geopolitics Analyst (Macro/RAG)         │    │
+│  │           └→ Valuation Expert (Graham Formula/DCF)   │    │
+│  │                       ↓ Join (all four reports)      │    │
+│  │             Decision Maker → END                     │    │
+│  └──────────────────────────────────────────────────────┘    │
+├──────────────────────────────────────────────────────────────┤
 │                    External APIs                             │
-│  Finnhub (Financial Data) | Tavily (Search RAG) | OpenAI   │
-└─────────────────────────────────────────────────────────────┘
+│  Data:   Yahoo · Finnhub · StockAnalysis · Screener.in       │
+│  Search: Tavily · Google News                                │
+│  LLM:    OpenAI / Groq / Gemini + optional backup provider   │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-### LangGraph Workflow (Mermaid)
+### Agent Workflow
 
 ```mermaid
 graph TD
-    START([Start]) --> Fetcher[Data Fetcher & Ticker Resolver]
+    START([Start]) --> Resolver[Company Resolver]
+    Resolver --> |Unclear name| Ask(["Did you mean…?"])
+    Resolver --> |Company found| Fetcher[Data Fetcher]
     
     Fetcher --> |Parallel| FundNode[Fundamental Analyst]
     Fetcher --> |Parallel| SentNode[Sentiment Analyst - Mr. Market]
@@ -146,6 +159,17 @@ graph TD
     DecisionNode --> END([End])
 ```
 
+### Finding the Right Company
+
+| You type | What happens |
+|----------|--------------|
+| `apple`, `TCS`, `share price of apple` | Opens the company directly |
+| `appel`, `tata moters`, `hdfc bnk` | Corrects the spelling and says so above the report |
+| `micosof` | Not certain enough, so it asks "Did you mean Microsoft?" |
+| `stripe` | No stock listing, so it is researched as a private company |
+
+The resolver checks a built-in list of about 100 well-known US and Indian companies, then Yahoo Finance search (Finnhub if Yahoo is down). If neither recognizes the name, it combines Yahoo's fuzzy search, a word-by-word search, and the LLM. No single source is trusted: a match must resemble what was typed, and a company suggested by the LLM must exist in a symbol search.
+
 ### Valuation Models
 
 1. **Graham's Revised Formula**: `V = EPS × (8.5 + 2g) × 4.4 / Y`
@@ -153,7 +177,7 @@ graph TD
    - g = expected growth rate
    - Y = AAA corporate bond yield
 
-2. **Simplified DCF**: 10-year FCF projection with fading growth + terminal value (Gordon Growth Model)
+2. **Simplified cash-flow value**: `FCF per share × 15 × (1 + 5g)`, with growth capped at 20%. This is a quick stand-in for a full DCF
 
 3. **Margin of Safety**: `MoS = (Intrinsic Value - Current Price) / Intrinsic Value × 100%`
    - Graham recommends ≥ 30% for defensive investors
@@ -165,16 +189,28 @@ graph TD
 | Decision | Rationale |
 |----------|-----------|
 | **Promise.all for parallel nodes** | LangGraph.js graph compilation has version compatibility challenges; Promise.all provides equivalent fan-out parallelism with simpler debugging |
-| **Mock data fallback system** | Ensures the app works without any API keys for demo/evaluation purposes. Real APIs are used when keys are provided |
+| **Fuzzy matching in code, LLM second** | Spelling correction keeps working when the LLM is down, and an LLM can never invent a ticker because every suggestion is verified |
+| **Layered fallbacks** | Free data and LLM tiers fail often, so each step has a backup and the app still runs without any keys |
 | **Browser print API for PDF** | Avoids heavy `@react-pdf/renderer` dependency (which has Node.js compatibility issues in Next.js). Browser print produces clean, styled PDFs |
 | **In-memory chat sessions** | For a take-home assignment, in-memory storage avoids external database dependencies. Production would use Redis/Postgres |
-| **Graham Formula + simplified DCF** | Graham's formula is the core valuation model per requirements. Simplified DCF supplements it. Production would use full WACC/CAPM-based DCF |
-| **Finnhub as primary data source** | Best free-tier coverage (company profiles, metrics, news). Alpha Vantage as secondary |
+| **Graham Formula + simplified DCF** | Graham's formula is the core valuation model per requirements. A simplified cash-flow value supplements it. Production would use full WACC/CAPM-based DCF |
+| **Several market data sources** | Yahoo for quotes, StockAnalysis and Finnhub for US fundamentals, Screener.in for Indian fundamentals. No single free source covers both markets |
 | **Tailwind CSS v4** | Latest version with native CSS integration, faster builds, and better DX |
 
 ---
 
+## 🚧 Current Limitations
+
+- Social media signals are simulated, so the sentiment score is a demo estimate
+- Macro indicators (interest rates, inflation, GDP) are fixed values, not live data
+- Missing financial figures are filled with default values
+- Chat history is kept in memory and is lost when the server restarts
+
+---
+
 ## 📊 Example Runs
+
+> These examples are from an earlier version. Prices and verdicts change with live data.
 
 ### 1. Apple (AAPL)
 
@@ -220,7 +256,7 @@ A 10-15% price correction would create an attractive entry point for the defensi
 
 2. **Streaming responses** — Stream the analysis progress in real-time using Server-Sent Events or WebSockets
 3. **Persistent vector store** — Use Pinecone or Supabase pgvector for RAG over company filings (10-K, quarterly reports)
-4. **Multi-LLM support** — Add Anthropic Claude, Groq, and local Ollama support with automatic fallback
+4. **More LLM providers** — Add Anthropic Claude and local Ollama alongside OpenAI, Groq, and Gemini
 5. **Historical comparison** — Show how Graham metrics have trended over 5-10 years (not just point-in-time)
 6. **Portfolio mode** — Analyze multiple stocks and build a diversified Graham portfolio
 7. **Automated alerts** — Set price targets and get notified when Margin of Safety reaches 30%+
@@ -231,7 +267,7 @@ A 10-15% price correction would create an attractive entry point for the defensi
 
 ## 🤖 LLM Chat Transcripts & Development Logs
 
-> 💡 **Bonus Points Requirement:** The full, comprehensive LLM chat session transcript detailing every development conversation, design decision, and CLI step is saved in [llm_chat_transcript.md](./llm_chat_transcript.md) in the project root.
+Excerpts from the design conversations. Some early ideas changed during development.
 
 ### Chat Log 1: Architecture Design (Snippet)
 

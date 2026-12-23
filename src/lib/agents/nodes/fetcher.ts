@@ -7,13 +7,14 @@
 // ============================================
 
 import type { AgentState, CompanyProfile } from '../state';
-import { searchTicker, fetchCompanyProfile, fetchFinancialMetrics, fetchCompanyNews, fetchHistoricalFinancials, mapTickerToGoogleFinance } from '../../api/finnhub';
+import { fetchCompanyProfile, fetchFinancialMetrics, fetchCompanyNews, fetchHistoricalFinancials, mapTickerToGoogleFinance } from '../../api/finnhub';
+import { resolveCompany } from '../../api/resolver';
 import { searchWeb } from '../../api/search';
 import { createLLM, isLLMAvailable } from '../llm';
 
 /**
  * dataFetcherNode – Resolves ticker, fetches profile + metrics + news.
- * Writes to: company, rawFinancials, newsItems, status, errors, scrapedUrls
+ * Writes to: resolution, company, rawFinancials, newsItems, status, errors, scrapedUrls
  */
 export async function dataFetcherNode(state: AgentState): Promise<Partial<AgentState>> {
   console.log('[Fetcher] Starting data fetch for:', state.query);
@@ -35,28 +36,31 @@ export async function dataFetcherNode(state: AgentState): Promise<Partial<AgentS
   const errors: string[] = [];
   const scrapedUrls: { title: string; url: string; confidence: number }[] = [];
 
-  // --- Step 1: Resolve ticker ---
-  let ticker = await searchTicker(state.query);
-  let company: CompanyProfile | null = null;
-  let isPrivate = false;
+  // --- Step 1: Resolve what the user typed to a company ---
+  const resolution = await resolveCompany(state.query, state.lookup);
+  console.log(`[Fetcher] "${state.query}" → ${resolution.status}: ${resolution.name} (${resolution.ticker ?? 'no ticker'})`);
 
-  if (!ticker) {
-    console.log('[Fetcher] Ticker not found. Treating as private company:', state.query);
-    isPrivate = true;
-    ticker = `PRIVATE:${state.query.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
-  } else {
-    console.log('[Fetcher] Resolved ticker:', ticker);
+  if (resolution.status === 'ambiguous' || resolution.status === 'unavailable') {
+    const message = resolution.status === 'ambiguous'
+      ? `We couldn't find an exact match for "${state.query}".`
+      : 'Company search is temporarily unavailable. Please try again in a moment.';
+    return { resolution, errors: [...state.errors, message], status: 'error' };
   }
+
+  const companyName = resolution.name;
+  const isPrivate = resolution.ticker === null;
+  const ticker = resolution.ticker ?? `PRIVATE:${companyName.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+  let company: CompanyProfile | null = null;
 
   // --- Step 2: Fetch company profile ---
   if (isPrivate) {
-    const searchResults = await searchWeb(`"${state.query}" company profile headquarters country industry website sector overview`);
+    const searchResults = await searchWeb(`"${companyName}" company profile headquarters country industry website sector overview`);
     
     // Collect private company search results
     for (const r of searchResults) {
       if (r.url && r.url !== '#') {
         scrapedUrls.push({
-          title: r.title || `${state.query} Research Source`,
+          title: r.title || `${companyName} Research Source`,
           url: r.url,
           confidence: 0.85
         });
@@ -80,8 +84,8 @@ export async function dataFetcherNode(state: AgentState): Promise<Partial<AgentS
       const llm = createLLM({ temperature: 0.2, maxTokens: 500 });
       if (!llm) throw new Error('LLM not available');
       const response = await llm.invoke(`
-You are a business research analyst. Given the search results about "${state.query}", determine:
-1. Does an actual, real company with the name "${state.query}" (or a very close spelling variation / official name) exist as a real business entity? Respond with exists: true or false.
+You are a business research analyst. Given the search results about "${companyName}", determine:
+1. Does an actual, real company with the name "${companyName}" (or a very close spelling variation / official name) exist as a real business entity? Respond with exists: true or false.
    * Note: Generic terms, stock search phrases (like "adani stock"), or completely fictional/unrelated names should be marked as exists: false.
 2. If exists is true, extract or estimate the following profile fields:
    - country (ISO country code, e.g., 'US', 'IN', 'GB', 'DE')
@@ -120,6 +124,7 @@ OR if it does not exist:
       if (parsed.exists === false) {
         errors.push(parsed.explanation || `No company named "${state.query}" exists. Please correct the spelling or query name.`);
         return {
+          resolution,
           errors: [...state.errors, ...errors],
           status: 'error',
         };
@@ -133,7 +138,7 @@ OR if it does not exist:
     }
 
     company = {
-      name: state.query,
+      name: companyName,
       ticker: ticker.toUpperCase(),
       exchange: 'PRIVATE',
       industry: privateProfile.industry,
@@ -216,14 +221,12 @@ OR if it does not exist:
     }
   }
 
-  // --- Step 3: Fetch financial metrics ---
-  const metrics = await fetchFinancialMetrics(ticker);
-
-  // --- Step 3b: Fetch historical financials ---
-  const historicalData = await fetchHistoricalFinancials(ticker);
-
-  // --- Step 4: Fetch news ---
-  const newsItems = await fetchCompanyNews(ticker);
+  // --- Step 3: Fetch metrics, history and news (independent, so in parallel) ---
+  const [metrics, historicalData, newsItems] = await Promise.all([
+    fetchFinancialMetrics(ticker),
+    fetchHistoricalFinancials(ticker),
+    fetchCompanyNews(ticker),
+  ]);
   for (const item of newsItems) {
     if (item.url && item.url !== '#') {
       scrapedUrls.push({
@@ -239,6 +242,7 @@ OR if it does not exist:
   );
 
   return {
+    resolution,
     company: company || null,
     rawFinancials: { metrics, historicalData } as Record<string, unknown>,
     newsItems,

@@ -13,8 +13,17 @@
 //   OPENAI_API_KEY  — your Groq or OpenAI key
 //   OPENAI_BASE_URL — https://api.groq.com/openai/v1  (Groq only)
 //   LLM_MODEL       — llama-3.3-70b-versatile         (Groq only)
+//
+// Optional second provider, used whenever the first one fails
+// (rejected key, rate limit, outage, timeout):
+//   LLM_FALLBACK_API_KEY
+//   LLM_FALLBACK_BASE_URL — optional, auto-detected like the primary
+//   LLM_FALLBACK_MODEL    — optional, auto-detected like the primary
 // ============================================
 
+import type { BaseLanguageModelInput } from '@langchain/core/language_models/base';
+import type { AIMessageChunk } from '@langchain/core/messages';
+import type { Runnable } from '@langchain/core/runnables';
 import { ChatOpenAI } from '@langchain/openai';
 
 /** Provider configuration resolved from the API key. */
@@ -48,51 +57,65 @@ function detectProvider(apiKey: string): ProviderConfig {
   };
 }
 
-/**
- * Returns true when a valid LLM API key is configured.
- */
-export function isLLMAvailable(): boolean {
-  return !!process.env.OPENAI_API_KEY;
+interface LLMEndpoint {
+  apiKey: string;
+  baseURL: string | undefined;
+  model: string;
+}
+
+/** Configured providers in the order they should be tried. */
+function getEndpoints(): LLMEndpoint[] {
+  const env = process.env;
+  const configured = [
+    { apiKey: env.OPENAI_API_KEY, baseURL: env.OPENAI_BASE_URL, model: env.LLM_MODEL },
+    { apiKey: env.LLM_FALLBACK_API_KEY, baseURL: env.LLM_FALLBACK_BASE_URL, model: env.LLM_FALLBACK_MODEL },
+  ];
+
+  return configured.flatMap(({ apiKey, baseURL, model }) => {
+    if (!apiKey) return [];
+    const detected = detectProvider(apiKey);
+    // Explicit env vars override auto-detection
+    return [{ apiKey, baseURL: baseURL || detected.baseURL, model: model || detected.defaultModel }];
+  });
 }
 
 /**
- * Create a ChatOpenAI instance with the project's standard configuration.
+ * Returns true when an LLM API key is configured.
+ */
+export function isLLMAvailable(): boolean {
+  return getEndpoints().length > 0;
+}
+
+/**
+ * Create a chat model with the project's standard configuration.
  * Returns `null` when no API key is configured — callers use fallbacks.
- *
- * Resolution order for base URL:
- *   1. OPENAI_BASE_URL env var
- *   2. Auto-detected from key prefix (gsk_ → Groq)
- *
- * Resolution order for model:
- *   1. LLM_MODEL env var
- *   2. Auto-detected from key prefix
  *
  * @param opts.temperature – sampling temperature (default 0.3)
  * @param opts.maxTokens   – max output tokens   (default 1200)
+ * @param opts.timeout     – per-attempt timeout in ms (default 30s), so a
+ *                           hanging provider cannot stall the pipeline
  */
 export function createLLM(
-  opts: { temperature?: number; maxTokens?: number } = {}
-): ChatOpenAI | null {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
+  opts: { temperature?: number; maxTokens?: number; timeout?: number } = {}
+): Runnable<BaseLanguageModelInput, AIMessageChunk> | null {
+  const endpoints = getEndpoints();
+  if (endpoints.length === 0) {
     console.warn('[LLM] OPENAI_API_KEY not set — add it to your Vercel environment variables.');
     return null;
   }
 
-  const provider = detectProvider(apiKey);
-
-  // Explicit env vars override auto-detection
-  const baseURL = process.env.OPENAI_BASE_URL || provider.baseURL;
-  const model = process.env.LLM_MODEL || provider.defaultModel;
-
-  console.log(`[LLM] Creating instance — model: ${model}, base: ${baseURL || 'OpenAI default'}`);
-
-  return new ChatOpenAI({
-    openAIApiKey: apiKey,
-    modelName: model,
-    temperature: opts.temperature ?? 0.3,
-    maxTokens: opts.maxTokens ?? 1200,
-    maxRetries: 2,
-    configuration: baseURL ? { baseURL } : undefined,
+  const [primary, ...fallbacks] = endpoints.map(({ apiKey, baseURL, model }) => {
+    console.log(`[LLM] Creating instance — model: ${model}, base: ${baseURL || 'OpenAI default'}`);
+    return new ChatOpenAI({
+      openAIApiKey: apiKey,
+      modelName: model,
+      temperature: opts.temperature ?? 0.3,
+      maxTokens: opts.maxTokens ?? 1200,
+      timeout: opts.timeout ?? 30_000,
+      maxRetries: 2,
+      configuration: baseURL ? { baseURL } : undefined,
+    });
   });
+
+  return fallbacks.length > 0 ? primary.withFallbacks(fallbacks) : primary;
 }

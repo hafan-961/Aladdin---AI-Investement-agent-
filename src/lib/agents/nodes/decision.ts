@@ -27,9 +27,9 @@ export async function decisionNode(state: AgentState): Promise<Partial<AgentStat
   const fundScore = state.fundamentals?.score ?? 50;
   const sentimentScore = state.sentiment?.sentimentScore ?? 50;
   const marginOfSafety = state.valuation?.marginOfSafety ?? 0;
-  const riskCount = state.geopolitics?.risks?.filter(
-    (r) => r.severity === 'high' || r.severity === 'critical'
-  ).length ?? 0;
+  const risks = state.geopolitics?.risks ?? [];
+  const riskCount = risks.filter((r) => r.severity === 'high' || r.severity === 'critical').length;
+  const sym = state.company?.currency === 'INR' ? '₹' : '$';
 
   // --- Decision Logic (Fallback base + LLM) ---
   // Weighted scoring: Fundamentals 35%, Valuation 30%, Sentiment 20%, Geopolitics 15%
@@ -56,33 +56,34 @@ export async function decisionNode(state: AgentState): Promise<Partial<AgentStat
     const prompt = `You are a senior hedge fund manager and Benjamin Graham disciple making a final investment decision.
 
 ## Company Under Review
-**${name}** (${ticker}) — Current Price: $${currentPrice.toFixed(2)}
+**${name}** (${ticker}) — Current Price: ${sym}${currentPrice.toFixed(2)}
 
 ## Analyst Reports Summary
 
 ### Fundamental Analysis (Score: ${fundScore}/100)
-${state.fundamentals?.analysis?.slice(0, 800) || 'No fundamental analysis available.'}
+${state.fundamentals?.analysis || 'No fundamental analysis available.'}
 
 Graham Checklist: ${state.fundamentals?.grahamChecklist?.filter(c => c.passed).length || 0}/${state.fundamentals?.grahamChecklist?.length || 10} criteria passed
 
 ### Sentiment Analysis (Score: ${sentimentScore}/100 — ${state.sentiment?.overallSentiment || 'neutral'})
-${state.sentiment?.analysis?.slice(0, 600) || 'No sentiment analysis available.'}
+${state.sentiment?.analysis || 'No sentiment analysis available.'}
 
 ### Geopolitical & Macro Analysis
-${state.geopolitics?.analysis?.slice(0, 600) || 'No geopolitical analysis available.'}
+${state.geopolitics?.analysis || 'No geopolitical analysis available.'}
 High/Critical Risks: ${riskCount}
+${risks.map((r) => `- ${r.factor} (severity: ${r.severity}, likelihood: ${r.likelihood}): ${r.description}`).join('\n')}
 
 ### Valuation Analysis
-- Graham Formula Value: ${state.valuation?.grahamValue ? `$${state.valuation.grahamValue.toFixed(2)}` : 'N/A'}
-- DCF Value: ${state.valuation?.dcfValue ? `$${state.valuation.dcfValue.toFixed(2)}` : 'N/A'}
-- Intrinsic Value: ${state.valuation?.intrinsicValue ? `$${state.valuation.intrinsicValue.toFixed(2)}` : 'N/A'}
+- Graham Formula Value: ${state.valuation?.grahamValue ? `${sym}${state.valuation.grahamValue.toFixed(2)}` : 'N/A'}
+- DCF Value: ${state.valuation?.dcfValue ? `${sym}${state.valuation.dcfValue.toFixed(2)}` : 'N/A'}
+- Intrinsic Value: ${state.valuation?.intrinsicValue ? `${sym}${state.valuation.intrinsicValue.toFixed(2)}` : 'N/A'}
 - Margin of Safety: ${marginOfSafety.toFixed(1)}%
-${state.valuation?.analysis?.slice(0, 600) || ''}
+${state.valuation?.analysis || 'No valuation analysis available.'}
 
 ## Scenario Analysis
-- Bull: $${state.valuation?.scenarios?.bull?.price?.toFixed(2) || 'N/A'} — ${state.valuation?.scenarios?.bull?.reasoning?.slice(0, 100) || ''}
-- Base: $${state.valuation?.scenarios?.base?.price?.toFixed(2) || 'N/A'}
-- Bear: $${state.valuation?.scenarios?.bear?.price?.toFixed(2) || 'N/A'} — ${state.valuation?.scenarios?.bear?.reasoning?.slice(0, 100) || ''}
+- Bull: ${sym}${state.valuation?.scenarios?.bull?.price?.toFixed(2) || 'N/A'} — ${state.valuation?.scenarios?.bull?.reasoning?.slice(0, 100) || ''}
+- Base: ${sym}${state.valuation?.scenarios?.base?.price?.toFixed(2) || 'N/A'}
+- Bear: ${sym}${state.valuation?.scenarios?.bear?.price?.toFixed(2) || 'N/A'} — ${state.valuation?.scenarios?.bear?.reasoning?.slice(0, 100) || ''}
 
 ---
 
@@ -221,13 +222,14 @@ function generateFallbackDecision(
   action: 'INVEST' | 'PASS',
   state: AgentState
 ): string {
+  const sym = state.company?.currency === 'INR' ? '₹' : '$';
   const actionLabel = action === 'INVEST' ? '🟢 INVEST' : '🔴 PASS';
   const hasThreat = action === 'INVEST' && (riskCount > 0 || sentScore < 30);
 
   return `# Investment Report: ${name} (${ticker})
 
 ## Executive Summary
-After comprehensive analysis of ${name}'s fundamentals, market sentiment, geopolitical environment, and intrinsic valuation, the recommendation is to **${actionLabel}** at the current price of $${price.toFixed(2)}.${
+After comprehensive analysis of ${name}'s fundamentals, market sentiment, geopolitical environment, and intrinsic valuation, the recommendation is to **${actionLabel}** at the current price of ${sym}${price.toFixed(2)}.${
     hasThreat
       ? `\n\n⚠️ CAUTION / PATIENCE RECOMMENDATION: High geopolitical risks (${riskCount} active threats) or negative sentiment signals are present. While the company's valuation qualifies for an INVEST recommendation, we strongly advise staying patient and waiting/holding off on deployment until news or geopolitical situations improve.`
       : ''
@@ -255,9 +257,9 @@ ${mos >= 30
   }
 
 ### 2. Intrinsic Value Assessment
-- Graham Formula Value: ${state.valuation?.grahamValue ? `$${state.valuation.grahamValue.toFixed(2)}` : 'Not calculable'}
-- DCF Value: ${state.valuation?.dcfValue ? `$${state.valuation.dcfValue.toFixed(2)}` : 'Not calculable'}
-- Blended Intrinsic Value: ${state.valuation?.intrinsicValue ? `$${state.valuation.intrinsicValue.toFixed(2)}` : 'Not calculable'}
+- Graham Formula Value: ${state.valuation?.grahamValue ? `${sym}${state.valuation.grahamValue.toFixed(2)}` : 'Not calculable'}
+- DCF Value: ${state.valuation?.dcfValue ? `${sym}${state.valuation.dcfValue.toFixed(2)}` : 'Not calculable'}
+- Blended Intrinsic Value: ${state.valuation?.intrinsicValue ? `${sym}${state.valuation.intrinsicValue.toFixed(2)}` : 'Not calculable'}
 
 ### 3. Mr. Market Sentiment
 The current sentiment score of ${sentScore}/100 (${state.sentiment?.overallSentiment || 'neutral'}) suggests ${
@@ -272,13 +274,13 @@ This stock is ${fundScore >= 60 ? 'potentially suitable for Graham\'s **defensiv
 ## Scenario Analysis
 | Scenario | Price Target | Upside/Downside |
 |----------|-------------|-----------------|
-| 🐂 Bull | $${state.valuation?.scenarios?.bull?.price?.toFixed(2) || 'N/A'} | ${state.valuation?.scenarios?.bull?.price ? `+${((state.valuation.scenarios.bull.price / price - 1) * 100).toFixed(1)}%` : 'N/A'} |
-| 📊 Base | $${state.valuation?.scenarios?.base?.price?.toFixed(2) || 'N/A'} | ${state.valuation?.scenarios?.base?.price ? `${((state.valuation.scenarios.base.price / price - 1) * 100).toFixed(1)}%` : 'N/A'} |
-| 🐻 Bear | $${state.valuation?.scenarios?.bear?.price?.toFixed(2) || 'N/A'} | ${state.valuation?.scenarios?.bear?.price ? `${((state.valuation.scenarios.bear.price / price - 1) * 100).toFixed(1)}%` : 'N/A'} |
+| 🐂 Bull | ${sym}${state.valuation?.scenarios?.bull?.price?.toFixed(2) || 'N/A'} | ${state.valuation?.scenarios?.bull?.price ? `+${((state.valuation.scenarios.bull.price / price - 1) * 100).toFixed(1)}%` : 'N/A'} |
+| 📊 Base | ${sym}${state.valuation?.scenarios?.base?.price?.toFixed(2) || 'N/A'} | ${state.valuation?.scenarios?.base?.price ? `${((state.valuation.scenarios.base.price / price - 1) * 100).toFixed(1)}%` : 'N/A'} |
+| 🐻 Bear | ${sym}${state.valuation?.scenarios?.bear?.price?.toFixed(2) || 'N/A'} | ${state.valuation?.scenarios?.bear?.price ? `${((state.valuation.scenarios.bear.price / price - 1) * 100).toFixed(1)}%` : 'N/A'} |
 
 ## Conditions
 ${action === 'INVEST'
-    ? `- **Ideal entry**: $${(price * 0.95).toFixed(2)} or below\n- **Patience Trigger**: ${hasThreat ? `STAY PATIENT: Wait for the ${riskCount} geopolitical risks or news indicators to stabilize before investing.` : 'None (market conditions stable)'}\n- **Stop loss**: $${(price * 0.85).toFixed(2)}`
+    ? `- **Ideal entry**: ${sym}${(price * 0.95).toFixed(2)} or below\n- **Patience Trigger**: ${hasThreat ? `STAY PATIENT: Wait for the ${riskCount} geopolitical risks or news indicators to stabilize before investing.` : 'None (market conditions stable)'}\n- **Stop loss**: ${sym}${(price * 0.85).toFixed(2)}`
     : `- **Reconsider if**: P/E drops below 15, margin of safety exceeds 30%\n- **Watch for**: Fundamental improvements in next 2 quarters\n- **Alternative**: Consider sector peers with better value profiles`
   }`;
 }

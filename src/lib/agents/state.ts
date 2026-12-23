@@ -137,6 +137,41 @@ export interface InvestmentDecision {
 }
 
 // ============================================
+// Company Resolution
+// ============================================
+
+/** How the caller wants the query looked up. */
+export interface CompanyLookup {
+  /** Analyze exactly this symbol (the user picked a suggestion). */
+  ticker?: string;
+  /** Use the text as typed, without spelling correction. */
+  exact?: boolean;
+}
+
+export interface CompanySuggestion {
+  name: string;
+  ticker: string;
+  exchange: string;
+}
+
+/** What the user's text turned out to mean. */
+export interface CompanyResolution {
+  /**
+   * matched     – a listed company was found
+   * unlisted    – no listing, treat as a private company
+   * ambiguous   – several near misses, the user has to choose
+   * unavailable – the search providers could not be reached
+   */
+  status: 'matched' | 'unlisted' | 'ambiguous' | 'unavailable';
+  typed: string;
+  name: string;
+  ticker: string | null;
+  /** True when the spelling was corrected. */
+  corrected: boolean;
+  suggestions: CompanySuggestion[];
+}
+
+// ============================================
 // Aggregate Agent State
 // ============================================
 
@@ -147,8 +182,10 @@ export interface InvestmentDecision {
 export interface AgentState {
   // -- Input --
   query: string;
+  lookup: CompanyLookup;
 
   // -- Data Fetcher output --
+  resolution: CompanyResolution | null;
   company: CompanyProfile | null;
   rawFinancials: Record<string, unknown> | null;
   newsItems: NewsItem[];
@@ -171,9 +208,11 @@ export interface AgentState {
 /**
  * Factory that produces a fresh initial state for every new analysis run.
  */
-export function createInitialState(query: string): AgentState {
+export function createInitialState(query: string, lookup: CompanyLookup = {}): AgentState {
   return {
     query,
+    lookup,
+    resolution: null,
     company: null,
     rawFinancials: null,
     newsItems: [],

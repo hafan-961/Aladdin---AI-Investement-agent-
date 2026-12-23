@@ -4,54 +4,60 @@
 
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import { SearchSection } from '@/components/SearchSection';
 import { DashboardLayout } from '@/components/dashboard/DashboardLayout';
 import { ChatSidebar } from '@/components/ChatSidebar';
+import { ResolutionNotice, SuggestionList } from '@/components/CompanySuggestions';
 import { TrendingUp, AlertTriangle, RotateCcw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import type { AgentState } from '@/lib/agents/state';
+import type { AgentState, CompanyLookup, CompanySuggestion } from '@/lib/agents/state';
 
 type AppState = 'search' | 'loading' | 'result' | 'error';
 
+// Steps that share a stage run at the same time on the server.
 const LOADING_STEPS = [
-  { label: 'Resolving ticker & fetching data', icon: '📊' },
-  { label: 'Running fundamental analysis (Graham checklist)', icon: '📋' },
-  { label: 'Analyzing Mr. Market sentiment', icon: '🧠' },
-  { label: 'Assessing geopolitical & macro risks', icon: '🌍' },
-  { label: 'Computing intrinsic value & margin of safety', icon: '🎯' },
-  { label: 'Synthesizing investment decision', icon: '⚖️' },
+  { stage: 0, label: 'Finding the company & fetching data', icon: '📊' },
+  { stage: 1, label: 'Running fundamental analysis (Graham checklist)', icon: '📋' },
+  { stage: 1, label: 'Analyzing Mr. Market sentiment', icon: '🧠' },
+  { stage: 1, label: 'Assessing geopolitical & macro risks', icon: '🌍' },
+  { stage: 1, label: 'Computing intrinsic value & margin of safety', icon: '🎯' },
+  { stage: 2, label: 'Synthesizing investment decision', icon: '⚖️' },
 ];
+const LAST_STAGE = 2;
 
 export default function Home() {
   const [appState, setAppState] = useState<AppState>('search');
   const [result, setResult] = useState<AgentState | null>(null);
   const [error, setError] = useState('');
-  const [loadingStep, setLoadingStep] = useState(0);
+  const [suggestions, setSuggestions] = useState<CompanySuggestion[]>([]);
+  const [loadingStage, setLoadingStage] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const handleSearch = useCallback(async (query: string) => {
+  const handleSearch = useCallback(async (query: string, lookup: CompanyLookup = {}) => {
     setAppState('loading');
     setSearchQuery(query);
     setError('');
-    setLoadingStep(0);
+    setSuggestions([]);
+    setLoadingStage(0);
 
-    const stepInterval = setInterval(() => {
-      setLoadingStep((prev) => Math.min(prev + 1, LOADING_STEPS.length - 1));
-    }, 3000);
+    const stageInterval = setInterval(() => {
+      setLoadingStage((prev) => Math.min(prev + 1, LAST_STAGE));
+    }, 6000);
 
     try {
       const res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query }),
+        body: JSON.stringify({ query, ...lookup }),
       });
 
-      clearInterval(stepInterval);
+      clearInterval(stageInterval);
       const data = await res.json();
 
       if (!res.ok || data.error) {
         setError(data.error || 'Analysis failed.');
+        setSuggestions(data.suggestions ?? []);
         setAppState('error');
         return;
       }
@@ -59,7 +65,7 @@ export default function Home() {
       setResult(data.data);
       setAppState('result');
     } catch {
-      clearInterval(stepInterval);
+      clearInterval(stageInterval);
       setError('Network error. Check your connection.');
       setAppState('error');
     }
@@ -119,21 +125,21 @@ export default function Home() {
                   <div
                     key={i}
                     className={`flex items-center gap-3 p-3 rounded-lg transition-all duration-300 ${
-                      i < loadingStep
+                      step.stage < loadingStage
                         ? 'bg-[#e6f4ea] dark:bg-[#1a2e22]'
-                        : i === loadingStep
+                        : step.stage === loadingStage
                         ? 'bg-[#e8f0fe] dark:bg-[#1f2d3d] border border-[#aecbfa] dark:border-[#8ab4f8]/30'
                         : 'bg-[#f8f9fa] dark:bg-[#1e1e1e] opacity-50'
                     }`}
                   >
                     <span className="text-sm">{step.icon}</span>
                     <span className={`text-[13px] flex-1 ${
-                      i <= loadingStep ? 'text-[#202124] dark:text-[#f1f3f4]' : 'text-[#9aa0a6] dark:text-[#80868b]'
+                      step.stage <= loadingStage ? 'text-[#202124] dark:text-[#f1f3f4]' : 'text-[#9aa0a6] dark:text-[#80868b]'
                     }`}>
                       {step.label}
                     </span>
-                    {i < loadingStep && <span className="text-[#0d7d4d] dark:text-[#81c995] text-xs font-medium">✓</span>}
-                    {i === loadingStep && (
+                    {step.stage < loadingStage && <span className="text-[#0d7d4d] dark:text-[#81c995] text-xs font-medium">✓</span>}
+                    {step.stage === loadingStage && (
                       <div className="w-4 h-4 border-2 border-[#aecbfa] dark:border-[#aecbfa]/20 border-t-[#1a73e8] dark:border-t-[#8ab4f8] rounded-full animate-spin" />
                     )}
                   </div>
@@ -145,8 +151,27 @@ export default function Home() {
           </div>
         )}
 
+        {/* ──────── Did you mean…? ──────── */}
+        {appState === 'error' && suggestions.length > 0 && (
+          <div className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center">
+            <div className="w-full max-w-md text-center animate-fade-in">
+              <h2 className="text-lg font-medium text-[#202124] dark:text-[#f1f3f4] mb-2">Did you mean…?</h2>
+              <p className="text-sm text-[#5f6368] dark:text-[#bdc1c6] mb-6">{error}</p>
+              <SuggestionList suggestions={suggestions} onSearch={handleSearch} />
+              <div className="flex flex-wrap justify-center gap-2 mt-6">
+                <Button onClick={() => handleSearch(searchQuery, { exact: true })} variant="outline">
+                  Research “{searchQuery}” as a private company
+                </Button>
+                <Button onClick={handleReset} variant="outline" className="gap-2">
+                  <RotateCcw className="w-4 h-4" /> New search
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ──────── Error ──────── */}
-        {appState === 'error' && (
+        {appState === 'error' && suggestions.length === 0 && (
           <div className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center">
             <div className="text-center max-w-sm animate-fade-in">
               <div className="mx-auto w-12 h-12 rounded-full bg-[#fce8e6] dark:bg-[#2d1e1f] flex items-center justify-center mb-4">
@@ -164,6 +189,13 @@ export default function Home() {
         {/* ──────── Result ──────── */}
         {appState === 'result' && result && (
           <div className="py-6">
+            {result.resolution && result.company && (
+              <ResolutionNotice
+                resolution={result.resolution}
+                companyName={result.company.name}
+                onSearch={handleSearch}
+              />
+            )}
             <DashboardLayout data={result} />
           </div>
         )}

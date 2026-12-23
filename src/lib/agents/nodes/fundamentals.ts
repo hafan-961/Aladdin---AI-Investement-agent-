@@ -20,12 +20,8 @@ export async function fundamentalsNode(state: AgentState): Promise<Partial<Agent
   const metrics = (state.rawFinancials?.metrics as FinancialMetrics) || {} as FinancialMetrics;
   const company = state.company;
 
-  const isPrivate = company?.exchange === 'PRIVATE';
-
   // --- Graham's Defensive Investor Checklist ---
-  const checklist = isPrivate 
-    ? buildPrivateVCChecklist(company, state.newsItems.length)
-    : buildGrahamChecklist(metrics, company?.currency === 'INR');
+  const checklist = buildGrahamChecklist(metrics, company?.currency === 'INR');
   const score = Math.round((checklist.filter((c) => c.passed).length / checklist.length) * 100);
 
   // --- Highlights ---
@@ -39,23 +35,7 @@ export async function fundamentalsNode(state: AgentState): Promise<Partial<Agent
 
 
     const sym = company?.currency === 'INR' ? '₹' : '$';
-    const prompt = isPrivate ? `You are a private equity and venture capital investment analyst.
-
-Analyze the private company ${company?.name || state.query}:
-- Sector: ${company?.sector || 'Private Enterprise'}
-- Industry: ${company?.industry || 'Private Enterprise'}
-- Country: ${company?.country || 'Unknown'}
-- Website: ${company?.weburl || 'None'}
-- Stated Valuation/Estimate: ${company?.marketCap ? sym + (company.marketCap / 1e6).toFixed(1) + 'M' : 'Undisclosed'}
-
-Provide a concise VC/PE analysis (4-5 paragraphs) covering:
-1. Business model and value proposition
-2. Industry positioning and market addressable opportunity
-3. Risks associated with a private enterprise of this profile
-4. Overall recommendation for private-equity backing or venture support
-
-Use concrete observations. Frame your analysis as a venture partner.`
-      : `You are a value investor following Benjamin Graham's principles from "The Intelligent Investor".
+    const prompt = `You are a value investor following Benjamin Graham's principles from "The Intelligent Investor".
 
 Analyze the following financial metrics for ${company?.name || state.query} (${company?.ticker || 'N/A'}):
 
@@ -103,9 +83,7 @@ Grounding requirements:
     analysis = typeof response.content === 'string' ? response.content : JSON.stringify(response.content);
   } catch (err) {
     console.error('[Fundamentals] LLM analysis failed:', err);
-    analysis = isPrivate
-      ? generatePrivateFallbackAnalysis(company?.name || state.query, checklist, score)
-      : generateFallbackAnalysis(metrics, company?.name || state.query, checklist, score);
+    analysis = generateFallbackAnalysis(metrics, company?.name || state.query, checklist, score);
   }
 
   // Retrieve historical data from rawFinancials if available, otherwise generate currency-aware fallback
@@ -117,8 +95,8 @@ Grounding requirements:
     
     // Scale base revenue based on market cap or standard currency
     const isINR = company?.currency === 'INR';
-    const baseRevenue = isPrivate ? 100e6 : (metrics.marketCap ? metrics.marketCap * 0.2 : (isINR ? 500e9 : 10e9));
-    const baseEPS = metrics.eps ?? (isPrivate ? 0 : 5);
+    const baseRevenue = metrics.marketCap ? metrics.marketCap * 0.2 : (isINR ? 500e9 : 10e9);
+    const baseEPS = metrics.eps ?? 5;
     
     historicalData = Array.from({ length: 5 }, (_, i) => {
       const year = currentYear - 4 + i;
@@ -242,78 +220,23 @@ function generateFallbackAnalysis(
   const passed = checklist.filter(c => c.passed).length;
   const total = checklist.length;
 
+  // A missing figure is neither good nor bad, so it gets its own wording
+  const judge = (value: number | null, isGood: (v: number) => boolean, good: string, bad: string) =>
+    value === null || value === undefined ? 'could not be assessed because the figure is unavailable' : isGood(value) ? good : bad;
+
   return `## Fundamental Analysis: ${name}
 
 **Graham Checklist: ${passed}/${total} criteria met (Score: ${score}/100)**
 
 ### Financial Health
-${name} shows ${score >= 70 ? 'strong' : score >= 40 ? 'mixed' : 'concerning'} fundamentals from a Graham perspective. The company reports a P/E ratio of ${m.peRatio?.toFixed(1) ?? 'N/A'} and P/B ratio of ${m.pbRatio?.toFixed(1) ?? 'N/A'}, ${m.peRatio && m.peRatio < 20 ? 'within Graham\'s acceptable range for a defensive investor' : 'exceeding Graham\'s preferred thresholds for conservative investors'}.
+${name} shows ${score >= 70 ? 'strong' : score >= 40 ? 'mixed' : 'concerning'} fundamentals from a Graham perspective. The company reports a P/E ratio of ${m.peRatio?.toFixed(1) ?? 'N/A'} and P/B ratio of ${m.pbRatio?.toFixed(1) ?? 'N/A'}, and its P/E ${judge(m.peRatio, (v) => v < 20, 'is within Graham\'s acceptable range for a defensive investor', 'exceeds Graham\'s preferred threshold for conservative investors')}.
 
 ### Earnings Quality
-With EPS of ${m.eps?.toFixed(2) ?? 'N/A'} and profit margins of ${m.profitMargin?.toFixed(1) ?? 'N/A'}%, ${m.profitMargin && m.profitMargin > 15 ? 'earnings quality appears solid' : 'earnings generation could be stronger'}. Free cash flow per share stands at ${m.freeCashFlow?.toFixed(2) ?? 'N/A'}, ${m.freeCashFlow && m.freeCashFlow > 3 ? 'indicating healthy cash generation' : 'which warrants monitoring'}.
+With EPS of ${m.eps?.toFixed(2) ?? 'N/A'} and profit margins of ${m.profitMargin != null ? `${m.profitMargin.toFixed(1)}%` : 'N/A'}, earnings quality ${judge(m.profitMargin, (v) => v > 15, 'appears solid', 'could be stronger')}. Free cash flow per share stands at ${m.freeCashFlow?.toFixed(2) ?? 'N/A'}, and cash generation ${judge(m.freeCashFlow, (v) => v > 0, 'is positive', 'is negative and warrants monitoring')}.
 
 ### Balance Sheet
-The debt-to-equity ratio of ${m.debtToEquity?.toFixed(2) ?? 'N/A'} ${m.debtToEquity && m.debtToEquity < 1 ? 'meets Graham\'s conservative threshold' : 'exceeds Graham\'s preferred limit, introducing financial risk'}. Current ratio of ${m.currentRatio?.toFixed(2) ?? 'N/A'} ${m.currentRatio && m.currentRatio > 2 ? 'demonstrates strong liquidity' : 'suggests potential liquidity constraints'}.
+The debt-to-equity ratio of ${m.debtToEquity?.toFixed(2) ?? 'N/A'} ${judge(m.debtToEquity, (v) => v < 1, 'meets Graham\'s conservative threshold', 'exceeds Graham\'s preferred limit, introducing financial risk')}. Current ratio of ${m.currentRatio?.toFixed(2) ?? 'N/A'} ${judge(m.currentRatio, (v) => v > 2, 'demonstrates strong liquidity', 'suggests potential liquidity constraints')}.
 
 ### Investor Classification
 Per Graham's framework, this stock ${score >= 60 ? 'may qualify for a defensive investor portfolio with adequate margin of safety' : 'is better suited for the enterprising investor who can perform deeper due diligence and accept higher risk'}.`;
-}
-
-// ============================================
-// Private VC/PE Checklist and Fallbacks
-// ============================================
-
-function buildPrivateVCChecklist(company: any, newsCount: number) {
-  return [
-    {
-      criterion: 'Digital Presence (Website available)',
-      passed: !!company?.weburl,
-      value: company?.weburl || 'None',
-      threshold: 'Has active domain',
-    },
-    {
-      criterion: 'Geographic Operations Defined',
-      passed: !!company?.country && company.country !== 'Unknown',
-      value: company?.country || 'Unknown',
-      threshold: 'Known headquarters',
-    },
-    {
-      criterion: 'Industry Growth alignment',
-      passed: !!company?.industry && company.industry !== 'Private Enterprise',
-      value: company?.industry || 'Unknown',
-      threshold: 'Sector defined',
-    },
-    {
-      criterion: 'Market Mindshare (News presence)',
-      passed: newsCount > 0,
-      value: `${newsCount} articles found`,
-      threshold: '> 0 articles',
-    },
-    {
-      criterion: 'Valuation/Funding Stated',
-      passed: (company?.marketCap ?? 0) > 0,
-      value: company?.marketCap ? `$${(company.marketCap / 1e6).toFixed(1)}M` : 'Undisclosed',
-      threshold: 'Stated VC cap',
-    },
-  ];
-}
-
-function generatePrivateFallbackAnalysis(name: string, checklist: any[], score: number): string {
-  const passed = checklist.filter(c => c.passed).length;
-  const total = checklist.length;
-  return `## Private Enterprise Analysis: ${name}
-
-**VC Checklist Score: ${score}/100 (${passed}/${total} criteria met)**
-
-### Enterprise Overview
-${name} operates as a private unlisted company in the ${checklist[2].value} sector. Because it is unlisted, traditional public financial ratios (like P/E, P/B, public EPS) are not accessible. 
-
-### VC Checklist Assessment
-The company satisfies ${passed} out of ${total} private enterprise assessment criteria. Key indicators show:
-* **Headquarters:** Located in ${checklist[1].value}.
-* **Website:** Official presence at ${checklist[0].value !== 'None' ? `[${name} Homepage](${checklist[0].value})` : 'None'}.
-* **Valuation:** Stated VC valuation estimate is ${checklist[4].value}.
-
-### Investment Thesis
-Backing unlisted firms requires evaluating product-market fit, execution risk, and funding runways rather than stock multiples. Investors should perform customized due diligence into ${name}'s private financing history and customer references.`;
 }

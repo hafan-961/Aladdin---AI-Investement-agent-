@@ -8,8 +8,9 @@
 // ============================================
 
 import { createLLM } from '../llm';
-import type { AgentState, SentimentAnalysis } from '../state';
+import type { AgentState, NewsItem, SentimentAnalysis } from '../state';
 import { searchWeb } from '../../api/search';
+import { summarizeHeadlines, type HeadlineSummary } from '../../headline-sentiment';
 
 /**
  * sentimentNode – Mr. Market emotional analysis.
@@ -26,7 +27,7 @@ export async function sentimentNode(state: AgentState): Promise<Partial<AgentSta
   // --- Gather additional sentiment data via search ---
   let searchResults: { title: string; content: string; url: string }[] = [];
   try {
-    searchResults = await searchWeb(`${name} ${ticker} stock market sentiment Reddit Twitter investor opinion 2024 2025`);
+    searchResults = await searchWeb(`${name} ${ticker} stock market sentiment Reddit Twitter investor opinion ${new Date().getFullYear()}`);
   } catch (err) {
     console.error('[Sentiment] Search failed:', err);
   }
@@ -42,23 +43,9 @@ export async function sentimentNode(state: AgentState): Promise<Partial<AgentSta
     }
   }
 
-  // --- Compute raw sentiment score from news items ---
-  const newsScores = state.newsItems.map((n) => n.sentiment);
-  const avgNewsSentiment = newsScores.length > 0
-    ? newsScores.reduce((a, b) => a + b, 0) / newsScores.length
-    : 0;
-
-  // --- Mock social media data (would use real APIs in production) ---
-  const socialMentions = [
-    { platform: 'Reddit (r/wallstreetbets)', sentiment: 0.3 + Math.random() * 0.4, volume: Math.floor(500 + Math.random() * 2000) },
-    { platform: 'Twitter/X', sentiment: -0.1 + Math.random() * 0.6, volume: Math.floor(1000 + Math.random() * 5000) },
-    { platform: 'StockTwits', sentiment: 0.1 + Math.random() * 0.5, volume: Math.floor(200 + Math.random() * 800) },
-  ];
-
-  // Weighted sentiment: news = 40%, social = 30%, search = 30%
-  const socialAvg = socialMentions.reduce((a, s) => a + s.sentiment, 0) / socialMentions.length;
-  const rawScore = (avgNewsSentiment * 0.4 + socialAvg * 0.3 + 0.3 * 0.5); // search assumed neutral-positive
-  const sentimentScore = Math.round(Math.max(0, Math.min(100, (rawScore + 1) * 50)));
+  // --- Score the mood from recent headlines ---
+  const { score: sentimentScore, ...headlines } = summarizeHeadlines(state.newsItems);
+  const headlineCount = state.newsItems.length;
 
   const overallSentiment = classifySentiment(sentimentScore);
 
@@ -69,7 +56,7 @@ export async function sentimentNode(state: AgentState): Promise<Partial<AgentSta
     if (!llm) throw new Error('LLM not available');
 
 
-    const newsContext = state.newsItems.slice(0, 5).map(
+    const newsContext = state.newsItems.slice(0, 12).map(
       (n) => `- ${n.headline} (${n.source}, sentiment: ${n.sentiment > 0 ? 'positive' : n.sentiment < 0 ? 'negative' : 'neutral'})`
     ).join('\n');
 
@@ -101,16 +88,13 @@ export async function sentimentNode(state: AgentState): Promise<Partial<AgentSta
 
 Company: ${name} (${ticker})
 Supplied price (${company?.currency || 'unknown currency'}): ${company && Number.isFinite(company.currentPrice) && company.currentPrice > 0 ? company.currentPrice : 'Unavailable'}
-Current Sentiment Score (demo estimate; includes synthetic social inputs): ${sentimentScore}/100 (${overallSentiment})
+Headline Sentiment Score: ${sentimentScore}/100 (${overallSentiment}), from ${headlineCount} recent headlines: ${headlines.positive} positive, ${headlines.negative} negative, ${headlines.neutral} neutral. 50 means balanced or no news.
 
 Recent News:
 ${newsContext || 'No recent news available'}
 
-Social Media/Search Insights:
-${searchContext || 'Limited social data available'}
-
-Social Mentions (synthetic demo data, not observed platform measurements):
-${socialMentions.map(s => `- ${s.platform}: sentiment ${(s.sentiment * 100).toFixed(0)}/100, volume: ${s.volume}`).join('\n')}
+Web Search Insights:
+${searchContext || 'Limited data available'}
 
 Provide a Mr. Market analysis (3-4 paragraphs):
 1. What is Mr. Market's current mood? Is he euphoric, fearful, or somewhere in between?
@@ -131,8 +115,8 @@ Preserve dates and measurement periods from source statistics. Do not present
 historical hedge-fund holdings as current institutional backing.
 Keep each source's sentiment scale, platform, and observation period distinct;
 do not combine source mention counts with unrelated sentiment scores.
-Synthetic social inputs and the demo score are illustrative assumptions only.
-Do not present them as evidence of actual investor activity or market sentiment.
+The score counts positive and negative words in headlines. Treat it as a rough
+signal, not as a measurement of investor activity.
 Mention volume alone does not establish herding, confirmation bias, investor
 motives, or speculative behavior. Describe these only as possible interpretations
 and explain the evidence limitations.
@@ -145,14 +129,14 @@ of safety without supplied valuation evidence.`;
     analysis = typeof response.content === 'string' ? response.content : JSON.stringify(response.content);
   } catch (err) {
     console.error('[Sentiment] LLM analysis failed:', err);
-    analysis = generateFallbackSentiment(name, sentimentScore, overallSentiment);
+    analysis = generateFallbackSentiment(name, sentimentScore, overallSentiment, headlines, state.newsItems);
   }
 
   const result: SentimentAnalysis = {
     overallSentiment,
     sentimentScore,
     newsItems: state.newsItems,
-    socialMentions,
+    headlines,
     analysis,
   };
 
@@ -167,11 +151,30 @@ function classifySentiment(score: number): SentimentAnalysis['overallSentiment']
   return 'extreme_greed';
 }
 
-function generateFallbackSentiment(name: string, score: number, mood: string): string {
+function generateFallbackSentiment(
+  name: string,
+  score: number,
+  mood: string,
+  counts: Omit<HeadlineSummary, 'score'>,
+  news: NewsItem[]
+): string {
+  if (news.length === 0) {
+    return `## Mr. Market Analysis: ${name}
+
+No recent headlines about ${name} were found, so its mood cannot be judged. The score of ${score}/100 only means "no signal".`;
+  }
+
+  const examples = (isMatch: (n: NewsItem) => boolean) =>
+    news.filter(isMatch).slice(0, 3).map((n) => `- ${n.headline} (${n.source})`).join('\n');
+  const good = examples((n) => n.sentiment > 0);
+  const bad = examples((n) => n.sentiment < 0);
+
   return `## Mr. Market Analysis: ${name}
 
 **Sentiment Score: ${score}/100 — ${mood.replace('_', ' ').toUpperCase()}**
 
+Based on ${news.length} recent headlines: ${counts.positive} positive, ${counts.negative} negative and ${counts.neutral} neutral.
+${good ? `\n**Good news**\n${good}\n` : ''}${bad ? `\n**Bad news**\n${bad}\n` : ''}
 ### Current Market Mood
 Mr. Market is currently displaying ${
     score > 70 ? 'significant optimism, bordering on euphoria' :

@@ -87,6 +87,13 @@ export async function POST(request: NextRequest) {
 function generateFallbackReply(question: string, reportContext: string): string {
   const q = question.toLowerCase();
 
+  // Private companies have no price or verdict to talk about, only what was found
+  if (reportContext.startsWith('# Private Company Report:')) {
+    const name = reportContext.split('\n')[0].replace('# Private Company Report:', '').trim();
+    const findings = reportContext.split('\n').slice(1).join('\n').split('## No verdict')[0].trim();
+    return `${name} is a private company. It has no share price and rarely publishes its accounts, so there is no valuation and no INVEST or PASS verdict.\n\n${findings ? `Here is what was found:\n\n${findings.slice(0, 1200)}` : 'Not much information was found about it.'}\n\n⚠️ *This is not financial advice.*`;
+  }
+
   // Try to extract the company name from context
   const companyMatch = reportContext.match(/Investment Report:\s*(.+?)\s*\(/);
   const companyName = companyMatch ? companyMatch[1].trim() : 'the company';

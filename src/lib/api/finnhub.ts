@@ -8,6 +8,9 @@
 
 import axios from 'axios';
 import type { CompanyProfile, FinancialMetrics, NewsItem } from '../agents/state';
+import { mentionsCompany, scoreHeadline } from '../headline-sentiment';
+import { cached } from './page-cache';
+import { fetchScreener } from './screener';
 
 // Helper to map Yahoo ticker (e.g. TATAPOWER.NS) to Google Finance format (TATAPOWER:NSE)
 export function mapTickerToGoogleFinance(ticker: string): string {
@@ -149,144 +152,24 @@ async function scrapeGoogleFinance(ticker: string): Promise<any> {
   }
 }
 
-// Scrape Screener.in directly for Indian stocks
-async function scrapeScreener(ticker: string): Promise<any> {
-  const symbol = ticker.split('.')[0].toUpperCase();
-  const url = `https://www.screener.in/company/${symbol}/`;
-  
-  try {
-    const { data } = await axios.get(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
-      timeout: 8000
-    });
-    
-    // Parse top ratios
-    const ratioRegex = /<li class="flex flex-space-between"[^>]*>[\s\S]*?<span class="name">([\s\S]*?)<\/span>[\s\S]*?<span class="number">([\s\S]*?)<\/span>/g;
-    let match;
-    const ratios: Record<string, string> = {};
-    while ((match = ratioRegex.exec(data)) !== null) {
-      const name = match[1].replace(/<[^>]+>/g, '').trim().replace(/\s+/g, ' ');
-      const value = match[2].trim();
-      ratios[name] = value;
-    }
-    
-    // Parse Balance Sheet
-    const bsheetIdx = data.indexOf('id="balance-sheet"');
-    const balanceSheet: Record<string, number> = {};
-    if (bsheetIdx !== -1) {
-      const tableStart = data.indexOf('<table', bsheetIdx);
-      const tableEnd = data.indexOf('</table>', tableStart);
-      const tableHtml = data.substring(tableStart, tableEnd + 8);
-      
-      const trRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/g;
-      let trMatch;
-      while ((trMatch = trRegex.exec(tableHtml)) !== null) {
-        const trContent = trMatch[1];
-        const labelMatch = trContent.match(/<td[^>]*class="text"[^>]*>([\s\S]*?)<\/td>/);
-        if (labelMatch) {
-          const label = labelMatch[1].replace(/<[^>]+>/g, '').trim().replace(/\s+/g, ' ');
-          
-          const tdRegex = /<td[^>]*class="([^"]*)"[^>]*>([\s\S]*?)<\/td>/g;
-          let tdMatch;
-          const cols: string[] = [];
-          while ((tdMatch = tdRegex.exec(trContent)) !== null) {
-            if (!tdMatch[1].includes('text')) {
-              cols.push(tdMatch[2].replace(/<[^>]+>/g, '').trim());
-            }
-          }
-          if (cols.length > 0) {
-            const latestVal = parseFloat(cols[cols.length - 1].replace(/[^\d.-]/g, ''));
-            if (!isNaN(latestVal)) {
-              balanceSheet[label] = latestVal;
-            }
-          }
-        }
-      }
-    }
+/** StockAnalysis.com statistics page for a US, NSE (.NS) or BSE (.BO) ticker. */
+export function stockAnalysisUrl(ticker: string): string {
+  const indian = ticker.toUpperCase().match(/^(.+)\.(NS|BO)$/);
+  if (!indian) return `https://stockanalysis.com/stocks/${ticker.split('.')[0].toLowerCase()}/statistics/`;
 
-    // Parse Profit & Loss table for historicalData
-    const plIdx = data.indexOf('id="profit-loss"');
-    const plHistoricalData: any[] = [];
-    if (plIdx !== -1) {
-      const tableStart = data.indexOf('<table', plIdx);
-      const tableEnd = data.indexOf('</table>', tableStart);
-      const tableHtml = data.substring(tableStart, tableEnd + 8);
-      
-      // Parse th headers
-      const thRegex = /<th[^>]*>([\s\S]*?)<\/th>/g;
-      let thMatch;
-      const headers: string[] = [];
-      while ((thMatch = thRegex.exec(tableHtml)) !== null) {
-        const txt = thMatch[1].replace(/<[^>]+>/g, '').trim();
-        if (txt) {
-          headers.push(txt);
-        }
-      }
-      
-      // Parse rows
-      const trRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/g;
-      let trMatch;
-      let salesRow: number[] = [];
-      let netProfitRow: number[] = [];
-      let epsRow: number[] = [];
-      
-      while ((trMatch = trRegex.exec(tableHtml)) !== null) {
-        const trContent = trMatch[1];
-        const labelMatch = trContent.match(/<td[^>]*class="text"[^>]*>([\s\S]*?)<\/td>/);
-        if (labelMatch) {
-          const label = labelMatch[1].replace(/<[^>]+>/g, '').trim().replace(/\s+/g, ' ');
-          
-          const tdRegex = /<td[^>]*class="([^"]*)"[^>]*>([\s\S]*?)<\/td>/g;
-          let tdMatch;
-          const cols: number[] = [];
-          while ((tdMatch = tdRegex.exec(trContent)) !== null) {
-            if (!tdMatch[1].includes('text')) {
-              const val = parseFloat(tdMatch[2].replace(/<[^>]+>/g, '').trim().replace(/[^\d.-]/g, ''));
-              cols.push(isNaN(val) ? 0 : val);
-            }
-          }
-          
-          if (label.startsWith('Sales') || label.startsWith('Revenue')) {
-            salesRow = cols;
-          } else if (label.startsWith('Net Profit') || label.startsWith('Net Income')) {
-            netProfitRow = cols;
-          } else if (label.startsWith('EPS')) {
-            epsRow = cols;
-          }
-        }
-      }
-      
-      // Build plHistoricalData (last 5 years)
-      for (let i = Math.max(0, headers.length - 5); i < headers.length; i++) {
-        const yr = (headers[i].split(' ')[1] || headers[i]).replace(/[^0-9]/g, '');
-        plHistoricalData.push({
-          year: yr,
-          revenue: Math.round((salesRow[i] || 0) * 1e7), // Crores to INR
-          netIncome: Math.round((netProfitRow[i] || 0) * 1e7),
-          eps: epsRow[i] || 0
-        });
-      }
-    }
-    
-    return {
-      ratios,
-      balanceSheet,
-      historicalData: plHistoricalData
-    };
-  } catch (err: any) {
-    console.error('[Screener Scraper] Failed to scrape:', symbol, err.message);
-    return null;
-  }
+  // BSE pages use the numeric code. A named .BO ticker is the same company on NSE.
+  const symbol = indian[1].replace(/-/g, '_');
+  const exchange = /^\d+$/.test(symbol) ? 'bom' : 'nse';
+  return `https://stockanalysis.com/quote/${exchange}/${symbol}/statistics/`;
 }
 
-// Scrape StockAnalysis.com directly for US stocks
-async function scrapeStockAnalysis(ticker: string): Promise<any> {
-  const symbol = ticker.split('.')[0].toLowerCase();
-  const url = `https://stockanalysis.com/stocks/${symbol}/statistics/`;
-  
+/** Reads the StockAnalysis.com statistics table as label → text. */
+export function fetchStockAnalysis(ticker: string): Promise<Record<string, string> | null> {
+  const url = stockAnalysisUrl(ticker);
+  return cached(url, () => scrapeStockAnalysis(url));
+}
+
+async function scrapeStockAnalysis(url: string): Promise<Record<string, string> | null> {
   try {
     const { data } = await axios.get(url, {
       headers: {
@@ -314,19 +197,33 @@ async function scrapeStockAnalysis(ticker: string): Promise<any> {
     
     return stats;
   } catch (err: any) {
-    console.error('[StockAnalysis Scraper] Failed to scrape:', symbol, err.message);
+    console.error('[StockAnalysis Scraper] Failed to scrape:', url, err.message);
     return null;
   }
 }
 
-// Parses market cap string (e.g. 1.27LCr or 3.25T)
+/** Number in a scraped figure ("$35.75", "8.56%"), or null for "n/a", "—" and missing values. */
+function toNumber(text: string | undefined): number | null {
+  const value = parseFloat((text ?? '').replace(/[^\d.-]/g, ''));
+  return Number.isNaN(value) ? null : value;
+}
+
+/** Amount with a unit suffix ("684.03B"), or null. */
+function toAmount(text: string | undefined): number | null {
+  const value = toNumber(text);
+  if (value === null) return null;
+  const unit = { T: 1e12, B: 1e9, M: 1e6, K: 1e3 }[text!.trim().slice(-1).toUpperCase()] ?? 1;
+  return value * unit;
+}
+
+// Parses market cap string (e.g. 1.27LCr or 3.25T). Returns 0 when it is unknown.
 function parseMarketCap(mktCapStr: string | undefined, isINR: boolean): number {
-  if (!mktCapStr) return isINR ? 500000000000 : 10000000000;
+  if (!mktCapStr) return 0;
   
   const lower = mktCapStr.toLowerCase();
   const clean = mktCapStr.replace(/[^\d.]/g, '');
   const num = parseFloat(clean);
-  if (isNaN(num)) return isINR ? 500000000000 : 10000000000;
+  if (isNaN(num)) return 0;
 
   if (lower.includes('lcr')) { // Lakh Crore: 1 LCr = 1e11 (INR)
     return num * 1e11;
@@ -439,14 +336,13 @@ export async function fetchCompanyProfile(ticker: string): Promise<CompanyProfil
   
   const isINR = cleanTicker.endsWith('.NS') || cleanTicker.endsWith('.BO') || (quote?.currency === 'INR') || (gFinance?.currency === 'INR');
   
-  let screenerData: any = null;
-  let saData: any = null;
   let finnhubProfile: any = null;
+  const [saData, screener] = await Promise.all([
+    fetchStockAnalysis(ticker),
+    isINR ? fetchScreener(ticker) : null,
+  ]);
 
-  if (isINR) {
-    screenerData = await scrapeScreener(ticker);
-  } else {
-    saData = await scrapeStockAnalysis(ticker);
+  if (!isINR) {
     if (process.env.FINNHUB_API_KEY) {
       try {
         const cleanSym = cleanTicker.split('.')[0];
@@ -461,13 +357,13 @@ export async function fetchCompanyProfile(ticker: string): Promise<CompanyProfil
   }
 
   const name = quote?.longName || quote?.shortName || finnhubProfile?.name || gFinance?.name || cleanTicker;
-  const currentPrice = quote?.regularMarketPrice || gFinance?.price || 150;
+  const currentPrice = quote?.regularMarketPrice || gFinance?.price || screener?.price || 150;
   const currency = quote?.currency || gFinance?.currency || (isINR ? 'INR' : 'USD');
   const exchange = quote?.fullExchangeName || quote?.exchange || gFinance?.exchange || (isINR ? 'NSE' : 'NASDAQ');
   
   let high52Week = quote?.fiftyTwoWeekHigh || 0;
   if (!high52Week) {
-    const highVal = gFinance?.stats?.['52-wk high'] || gFinance?.stats?.['52-week high'] || screenerData?.ratios?.['High / Low'] || saData?.['52-Week Price Range']?.split('-')?.[1];
+    const highVal = gFinance?.stats?.['52-wk high'] || gFinance?.stats?.['52-week high'] || saData?.['52-Week Price Range']?.split('-')?.[1];
     if (highVal) high52Week = parseFloat(highVal.replace(/[^\d.]/g, ''));
   }
   if (!high52Week) high52Week = currentPrice * 1.15;
@@ -479,17 +375,15 @@ export async function fetchCompanyProfile(ticker: string): Promise<CompanyProfil
   }
   if (!low52Week) low52Week = currentPrice * 0.85;
 
-  const mktCapVal = saData?.['Market Cap'] || gFinance?.stats?.['Mkt. cap'] || gFinance?.stats?.['Mkt cap'] || screenerData?.ratios?.['Market Cap'];
+  const mktCapVal = saData?.['Market Cap'] || gFinance?.stats?.['Mkt. cap'] || gFinance?.stats?.['Mkt cap'];
   let mktCap = mktCapVal ? parseMarketCap(mktCapVal, currency === 'INR') : 0;
   if (!mktCap && finnhubProfile?.marketCapitalization) {
     mktCap = finnhubProfile.marketCapitalization * 1e6;
   }
-  if (!mktCap) {
-    mktCap = isINR ? 1e11 : 1e11;
-  }
+  if (!mktCap) mktCap = screener?.marketCap ?? 0;
 
-  const industry = finnhubProfile?.finnhubIndustry || (isINR ? 'Electric Utilities' : 'Technology');
-  const sector = finnhubProfile?.finnhubIndustry || (isINR ? 'Utilities' : 'Technology');
+  const industry = finnhubProfile?.finnhubIndustry || screener?.industry || 'Diversified Industries';
+  const sector = finnhubProfile?.finnhubIndustry || screener?.sector || 'Diversified Industries';
   const country = finnhubProfile?.country || (isINR ? 'India' : 'US');
   const logo = finnhubProfile?.logo || `https://logo.clearbit.com/${cleanTicker.replace('.NS', '').replace('.BO', '').toLowerCase()}.com`;
   const weburl = finnhubProfile?.weburl || `https://www.${cleanTicker.replace('.NS', '').replace('.BO', '').toLowerCase()}.com`;
@@ -538,209 +432,108 @@ export async function fetchFinancialMetrics(ticker: string): Promise<FinancialMe
   
   const isINR = cleanTicker.endsWith('.NS') || cleanTicker.endsWith('.BO') || (quote?.currency === 'INR') || (gFinance?.currency === 'INR');
   
-  let screenerData: any = null;
-  let saData: any = null;
   let finnhubMetrics: any = null;
-  
-  if (isINR) {
-    screenerData = await scrapeScreener(ticker);
-  } else {
-    saData = await scrapeStockAnalysis(ticker);
-    if (process.env.FINNHUB_API_KEY) {
-      try {
-        const cleanSym = cleanTicker.split('.')[0];
-        const res = await axios.get(`https://finnhub.io/api/v1/stock/metric?symbol=${cleanSym}&metric=all&token=${process.env.FINNHUB_API_KEY}`, { timeout: 5000 });
-        finnhubMetrics = res.data?.metric;
-      } catch (e) {
-        // ignore
-      }
+  const [saData, screener] = await Promise.all([
+    fetchStockAnalysis(ticker),
+    isINR ? fetchScreener(ticker) : null,
+  ]);
+
+  if (!isINR && process.env.FINNHUB_API_KEY) {
+    try {
+      const cleanSym = cleanTicker.split('.')[0];
+      const res = await axios.get(`https://finnhub.io/api/v1/stock/metric?symbol=${cleanSym}&metric=all&token=${process.env.FINNHUB_API_KEY}`, { timeout: 5000 });
+      finnhubMetrics = res.data?.metric;
+    } catch (e) {
+      // ignore
     }
   }
 
   const currency = quote?.currency || gFinance?.currency || (isINR ? 'INR' : 'USD');
-  const price = quote?.regularMarketPrice || gFinance?.price || 150;
-  
-  // Extract P/E
-  let pe: number | null = null;
-  if (saData?.['PE Ratio']) {
-    pe = parseFloat(saData['PE Ratio'].replace(/[^\d.]/g, ''));
-  }
-  if (!pe && finnhubMetrics?.peTTM) {
-    pe = Number(finnhubMetrics.peTTM);
-  }
-  if (!pe && screenerData?.ratios?.['Stock P/E']) {
-    pe = parseFloat(screenerData.ratios['Stock P/E'].replace(/[^\d.]/g, ''));
-  }
-  if (!pe && (gFinance?.stats?.['P/E ratio'] || gFinance?.stats?.['P/E Ratio'])) {
-    pe = parseFloat((gFinance.stats['P/E ratio'] || gFinance.stats['P/E Ratio']).replace(/[^\d.]/g, ''));
-  }
+  const price = quote?.regularMarketPrice || gFinance?.price || screener?.price || 150;
+  const google = gFinance?.stats ?? {};
+  const fromFinnhub = (key: string): number | null =>
+    typeof finnhubMetrics?.[key] === 'number' ? finnhubMetrics[key] : null;
 
-  // Extract Dividend Yield
-  let divYield: number | null = null;
-  if (saData?.['Dividend Yield']) {
-    divYield = parseFloat(saData['Dividend Yield'].replace(/[^\d.]/g, ''));
-  }
-  if (divYield === null && finnhubMetrics?.dividendYieldIndicatedAnnual) {
-    divYield = Number(finnhubMetrics.dividendYieldIndicatedAnnual);
-  }
-  if (divYield === null && screenerData?.ratios?.['Dividend Yield']) {
-    divYield = parseFloat(screenerData.ratios['Dividend Yield'].replace(/[^\d.]/g, ''));
-  }
-  if (divYield === null && (gFinance?.stats?.['Dividend'] || gFinance?.stats?.['Div yield'] || gFinance?.stats?.['Dividend yield'])) {
-    const divVal = gFinance.stats['Dividend'] || gFinance.stats['Div yield'] || gFinance.stats['Dividend yield'];
-    divYield = parseFloat(divVal.replace(/[^\d.]/g, ''));
-  }
-  if (divYield === null) divYield = 0;
+  // Each figure takes the first source that has it. A figure no source has stays
+  // null: the report shows it as missing instead of valuing an invented number.
+  const peRatio =
+    toNumber(saData?.['PE Ratio']) ||
+    fromFinnhub('peTTM') ||
+    screener?.peRatio ||
+    toNumber(google['P/E ratio'] ?? google['P/E Ratio']) ||
+    null;
 
-  // Extract EPS
-  let eps: number | null = null;
-  if (saData?.['Earnings Per Share (EPS)']) {
-    eps = parseFloat(saData['Earnings Per Share (EPS)'].replace(/[^\d.-]/g, ''));
-  }
-  if (!eps && finnhubMetrics?.epsTTM) {
-    eps = Number(finnhubMetrics.epsTTM);
-  }
-  if (!eps && gFinance?.stats?.['EPS']) {
-    eps = parseFloat(gFinance.stats['EPS'].replace(/[^\d.-]/g, ''));
-  }
-  if (!eps && pe && price && pe > 0) {
-    eps = price / pe;
-  }
-  if (!eps) eps = isINR ? 11.7 : 5.5;
+  const dividendYield =
+    toNumber(saData?.['Dividend Yield']) ??
+    fromFinnhub('dividendYieldIndicatedAnnual') ??
+    screener?.dividendYield ??
+    toNumber(google['Dividend'] ?? google['Div yield'] ?? google['Dividend yield']);
 
-  // P/B ratio
-  let pb: number | null = null;
-  if (saData?.['PB Ratio']) {
-    pb = parseFloat(saData['PB Ratio'].replace(/[^\d.]/g, ''));
-  }
-  if (!pb && finnhubMetrics?.pbAnnual) {
-    pb = Number(finnhubMetrics.pbAnnual);
-  }
-  if (!pb && screenerData?.ratios?.['Book Value']) {
-    const bookVal = parseFloat(screenerData.ratios['Book Value'].replace(/[^\d.]/g, ''));
-    if (bookVal > 0) {
-      pb = price / bookVal;
-    }
-  }
-  if (!pb) pb = isINR ? 3.1 : 2.5;
+  const eps =
+    toNumber(saData?.['Earnings Per Share (EPS)']) ||
+    fromFinnhub('epsTTM') ||
+    screener?.eps ||
+    toNumber(google['EPS']) ||
+    (peRatio && peRatio > 0 ? price / peRatio : null);
 
-  // Derive ROE: ROE = P/B / P/E * 100
-  let roe: number | null = null;
-  if (saData?.['Return on Equity (ROE)']) {
-    roe = parseFloat(saData['Return on Equity (ROE)'].replace(/[^\d.-]/g, ''));
-  }
-  if (!roe && finnhubMetrics?.roeTTM) {
-    roe = Number(finnhubMetrics.roeTTM);
-  }
-  if (!roe && screenerData?.ratios?.['ROE']) {
-    roe = parseFloat(screenerData.ratios['ROE'].replace(/[^\d.]/g, ''));
-  }
-  if (!roe && pe && pb && pe > 0) {
-    roe = (pb / pe) * 100;
-  }
-  if (!roe) roe = isINR ? 10.2 : 15.0;
+  const pbRatio =
+    toNumber(saData?.['PB Ratio']) ||
+    fromFinnhub('pbAnnual') ||
+    (screener?.bookValue && screener.bookValue > 0 ? price / screener.bookValue : null);
 
-  // Debt to Equity
-  let debtToEquity = 0.35;
-  const isUtility = cleanTicker.endsWith('.NS') || cleanTicker.includes('POWER') || cleanTicker.includes('INFRA');
-  
-  if (saData?.['Debt / Equity']) {
-    debtToEquity = parseFloat(saData['Debt / Equity'].replace(/[^\d.-]/g, ''));
-  } else if (finnhubMetrics?.['totalDebt/totalEquityQuarterly'] !== undefined) {
-    debtToEquity = Number(finnhubMetrics['totalDebt/totalEquityQuarterly']); // already a ratio
-  } else if (isINR && screenerData?.balanceSheet) {
-    const borrowingsKey = Object.keys(screenerData.balanceSheet).find(k => k.startsWith('Borrowings'));
-    const borrowings = borrowingsKey ? screenerData.balanceSheet[borrowingsKey] : 0;
-    const capitalKey = Object.keys(screenerData.balanceSheet).find(k => k.startsWith('Equity Capital') || k.startsWith('Share Capital'));
-    const capital = capitalKey ? screenerData.balanceSheet[capitalKey] : 0;
-    const reservesKey = Object.keys(screenerData.balanceSheet).find(k => k.startsWith('Reserves'));
-    const reserves = reservesKey ? screenerData.balanceSheet[reservesKey] : 0;
-    const equity = capital + reserves;
-    if (equity > 0) {
-      debtToEquity = borrowings / equity;
-    } else {
-      debtToEquity = isUtility ? 0.85 : 0.35;
-    }
-  } else {
-    debtToEquity = isUtility ? 0.85 : 0.35;
-  }
+  // ROE = P/B ÷ P/E when no source reports it
+  const roe =
+    toNumber(saData?.['Return on Equity (ROE)']) ||
+    fromFinnhub('roeTTM') ||
+    screener?.roe ||
+    (peRatio && pbRatio && peRatio > 0 ? (pbRatio / peRatio) * 100 : null);
 
-  // Current Ratio
-  let currentRatio = isUtility ? 1.2 : 1.85;
-  if (saData?.['Current Ratio']) {
-    currentRatio = parseFloat(saData['Current Ratio'].replace(/[^\d.-]/g, ''));
-  } else if (finnhubMetrics?.currentRatioQuarterly) {
-    currentRatio = Number(finnhubMetrics.currentRatioQuarterly);
-  }
+  const debtToEquity =
+    toNumber(saData?.['Debt / Equity']) ??
+    fromFinnhub('totalDebt/totalEquityQuarterly') ?? // already a ratio
+    screener?.debtToEquity ??
+    null;
 
-  // Profit Margin
-  let profitMargin = isUtility ? 9.4 : 15.0;
-  if (saData?.['Profit Margin']) {
-    profitMargin = parseFloat(saData['Profit Margin'].replace(/[^\d.-]/g, ''));
-  } else if (finnhubMetrics?.netProfitMarginTTM) {
-    profitMargin = Number(finnhubMetrics.netProfitMarginTTM);
-  }
+  const currentRatio = toNumber(saData?.['Current Ratio']) ?? fromFinnhub('currentRatioQuarterly');
 
-  // Free Cash Flow
-  let freeCashFlow = isUtility ? 3.0 : 4.5;
-  if (saData?.['Free Cash Flow']) {
-    const fcfValStr = saData['Free Cash Flow'];
-    let fcfVal = parseFloat(fcfValStr.replace(/[^\d.-]/g, ''));
-    if (fcfValStr.toLowerCase().includes('b')) fcfVal *= 1e9;
-    if (fcfValStr.toLowerCase().includes('m')) fcfVal *= 1e6;
-    if (fcfValStr.toLowerCase().includes('t')) fcfVal *= 1e12;
-    
-    let shares = 1e9;
-    if (saData?.['Shares Outstanding']) {
-      const shStr = saData['Shares Outstanding'];
-      let shVal = parseFloat(shStr.replace(/[^\d.-]/g, ''));
-      if (shStr.toLowerCase().includes('b')) shVal *= 1e9;
-      if (shStr.toLowerCase().includes('m')) shVal *= 1e6;
-      if (shStr.toLowerCase().includes('t')) shVal *= 1e12;
-      shares = shVal;
-    }
-    if (shares > 0) {
-      freeCashFlow = fcfVal / shares;
-    }
-  } else if (finnhubMetrics?.freeCashFlowTTM) {
-    freeCashFlow = Number(finnhubMetrics.freeCashFlowTTM);
-  }
+  const profitMargin =
+    toNumber(saData?.['Profit Margin']) ?? fromFinnhub('netProfitMarginTTM') ?? screener?.profitMargin ?? null;
 
-  const mktCapVal = saData?.['Market Cap'] || (gFinance?.stats?.['Mkt. cap'] || gFinance?.stats?.['Mkt cap']) || screenerData?.ratios?.['Market Cap'];
-  let mktCap = mktCapVal 
-    ? parseMarketCap(mktCapVal, currency === 'INR') 
-    : 0;
-  if (!mktCap && finnhubMetrics?.marketCapitalization) {
-    mktCap = finnhubMetrics.marketCapitalization * 1e6;
-  }
-  if (!mktCap) mktCap = isINR ? 1e11 : 1e11;
+  const marketCap =
+    parseMarketCap(saData?.['Market Cap'] || google['Mkt. cap'] || google['Mkt cap'], currency === 'INR') ||
+    (fromFinnhub('marketCapitalization') ?? 0) * 1e6 ||
+    screener?.marketCap ||
+    null;
 
-  // Book Value Per Share
-  let bookValuePerShare = pb ? price / pb : 45;
-  if (saData?.['Book Value Per Share']) {
-    bookValuePerShare = parseFloat(saData['Book Value Per Share'].replace(/[^\d.-]/g, ''));
-  } else if (screenerData?.ratios?.['Book Value']) {
-    bookValuePerShare = parseFloat(screenerData.ratios['Book Value'].replace(/[^\d.]/g, ''));
-  } else if (finnhubMetrics?.bookValuePerShareAnnual) {
-    bookValuePerShare = Number(finnhubMetrics.bookValuePerShareAnnual);
-  }
+  // Free cash flow per share. For lenders and insurers it is mostly customers'
+  // money moving in and out, so it says nothing about value.
+  const shares = toAmount(saData?.['Shares Outstanding']) || (marketCap ? marketCap / price : null);
+  const totalCashFlow = toAmount(saData?.['Free Cash Flow']) ?? screener?.freeCashFlow ?? null;
+  const freeCashFlow =
+    totalCashFlow !== null && shares && !screener?.isFinancial ? totalCashFlow / shares : null;
 
-  // Revenue Growth: Finnhub reports percent (7.7), the app works with fractions (0.077)
-  const growthPercent = finnhubMetrics?.revenueGrowth3Y;
-  const revenueGrowth = typeof growthPercent === 'number' ? growthPercent / 100 : 0.08;
+  const bookValuePerShare =
+    toNumber(saData?.['Book Value Per Share']) ??
+    screener?.bookValue ??
+    fromFinnhub('bookValuePerShareAnnual') ??
+    (pbRatio ? price / pbRatio : null);
+
+  // Finnhub reports percent (7.7), the app works with fractions (0.077)
+  const finnhubGrowth = fromFinnhub('revenueGrowth3Y');
+  const revenueGrowth = finnhubGrowth !== null ? finnhubGrowth / 100 : screener?.revenueGrowth ?? null;
 
   return {
-    peRatio: pe || null,
-    pbRatio: pb || null,
-    eps: eps || null,
-    roe: roe || null,
+    peRatio,
+    pbRatio,
+    eps,
+    roe,
     debtToEquity,
     currentRatio,
     freeCashFlow,
     profitMargin,
     revenueGrowth,
-    dividendYield: divYield || null,
-    marketCap: mktCap,
+    dividendYield: dividendYield || null,
+    marketCap,
     bookValuePerShare,
   };
 }
@@ -826,59 +619,73 @@ export async function fetchHistoricalFinancials(ticker: string): Promise<any[]> 
   const isINR = cleanTicker.endsWith('.NS') || cleanTicker.endsWith('.BO');
   
   if (isINR) {
-    const screener = await scrapeScreener(ticker);
-    return screener?.historicalData || [];
+    return (await fetchScreener(ticker))?.history ?? [];
   } else {
     return await scrapeStockAnalysisFinancials(ticker);
   }
 }
 
+const MAX_HEADLINES = 20;
+
 /**
- * fetchCompanyNews – Scrapes Google News RSS feeds for real, live stock-related articles.
+ * fetchCompanyNews – Recent Google News headlines that name the company, scored as good or bad news.
+ * Moves on to a longer period only when the shorter one has no such headline.
  */
-export async function fetchCompanyNews(ticker: string): Promise<NewsItem[]> {
-  const isPrivate = ticker.toUpperCase().startsWith('PRIVATE:');
-  const searchQuery = isPrivate 
-    ? ticker.slice(8).replace(/_/g, ' ') 
-    : `${ticker}+stock`;
+export async function fetchCompanyNews(names: string[], periods = ['30d', '90d']): Promise<NewsItem[]> {
+  for (const period of periods) {
+    const items = await searchNews(names, period);
+    if (items === null) return [];
+    if (items.length > 0) return items;
+  }
+  return [];
+}
+
+/** Null when Google News did not answer. A dropped request gets one retry, a refused one (429) does not. */
+async function searchNews(names: string[], period: string, canRetry = true): Promise<NewsItem[] | null> {
   try {
     const { data } = await axios.get(
-      `https://news.google.com/rss/search?q=${encodeURIComponent(searchQuery)}&hl=en-US&gl=US&ceid=US:en`,
+      `https://news.google.com/rss/search?q=${encodeURIComponent(`"${names[0]}" when:${period}`)}&hl=en-US&gl=US&ceid=US:en`,
       {
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
         timeout: 8000,
       }
     );
 
+    const read = (item: string, tag: string) =>
+      decodeEntities(item.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`))?.[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim() ?? '');
+
     const items: NewsItem[] = [];
-    const itemRegex = /<item>([\s\S]*?)<\/item>/g;
-    let match;
+    for (const [, item] of String(data).matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+      const source = read(item, 'source') || 'Google News';
+      const title = read(item, 'title');
+      // Google appends the source ("… - The Motley Fool"), which is not part of the news
+      const headline = title.endsWith(` - ${source}`) ? title.slice(0, -source.length - 3) : title;
+      if (!headline || !mentionsCompany(headline, names) || items.some((n) => n.headline === headline)) continue;
 
-    while ((match = itemRegex.exec(data)) !== null && items.length < 10) {
-      const itemContent = match[1];
-      const titleMatch = itemContent.match(/<title>([\s\S]*?)<\/title>/);
-      const linkMatch = itemContent.match(/<link>([\s\S]*?)<\/link>/);
-      const sourceMatch = itemContent.match(/<source[\s\S]*?>([\s\S]*?)<\/source>/);
-      const dateMatch = itemContent.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
-
-      const title = titleMatch ? titleMatch[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim() : 'News Article';
-      const link = linkMatch ? linkMatch[1].trim() : '#';
-      const source = sourceMatch ? sourceMatch[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim() : 'Google News';
-      const pubDate = dateMatch ? new Date(dateMatch[1]).toISOString() : new Date().toISOString();
-
+      const published = new Date(read(item, 'pubDate'));
       items.push({
-        headline: title,
-        summary: `Latest news regarding ${ticker} from ${source}.`,
-        source: source,
-        url: link,
-        datetime: pubDate,
-        sentiment: 0,
+        headline,
+        summary: Number.isNaN(published.getTime()) ? source : `${source}, ${published.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`,
+        source,
+        url: read(item, 'link') || '#',
+        datetime: Number.isNaN(published.getTime()) ? '' : published.toISOString(),
+        sentiment: scoreHeadline(headline),
       });
+      if (items.length === MAX_HEADLINES) break;
     }
-
     return items;
   } catch (err) {
-    console.error('[Google News] News fetch failed:', err);
-    return [];
+    console.error('[Google News] News fetch failed:', err instanceof Error ? err.message : err);
+    const wasRefused = axios.isAxiosError(err) && err.response !== undefined;
+    return canRetry && !wasRefused ? searchNews(names, period, false) : null;
   }
+}
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
 }

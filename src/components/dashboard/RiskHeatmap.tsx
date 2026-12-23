@@ -66,6 +66,9 @@ export function RiskHeatmap({ geopolitics }: RiskHeatmapProps) {
         <div className="px-4 py-3 bg-[#f8f9fa] dark:bg-[#1e1e1e] border-b border-[#e0e0e0] dark:border-[#3c4043]">
           <h3 className="text-sm font-semibold text-[#202124] dark:text-[#f1f3f4]">Macro Indicators</h3>
         </div>
+        {geopolitics.macroIndicators.length === 0 && (
+          <p className="px-4 py-3 text-[13px] text-[#5f6368] dark:text-[#bdc1c6]">Current figures could not be loaded.</p>
+        )}
         <div className="grid grid-cols-2 divide-x divide-[#eeeeee] dark:divide-[#3c4043]">
           <div className="divide-y divide-[#eeeeee] dark:divide-[#3c4043]">
             {geopolitics.macroIndicators.slice(0, Math.ceil(geopolitics.macroIndicators.length / 2)).map((m, i) => (

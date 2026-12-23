@@ -27,6 +27,9 @@ export async function decisionNode(state: AgentState): Promise<Partial<AgentStat
   const fundScore = state.fundamentals?.score ?? 50;
   const sentimentScore = state.sentiment?.sentimentScore ?? 50;
   const marginOfSafety = state.valuation?.marginOfSafety ?? 0;
+  // Losses and negative cash flow leave nothing to value the company on.
+  // That is no margin of safety at all, not a margin of 0%.
+  const cannotValue = state.valuation?.marginOfSafety == null;
   const risks = state.geopolitics?.risks ?? [];
   const riskCount = risks.filter((r) => r.severity === 'high' || r.severity === 'critical').length;
   const sym = state.company?.currency === 'INR' ? '₹' : '$';
@@ -39,7 +42,7 @@ export async function decisionNode(state: AgentState): Promise<Partial<AgentStat
     sentimentScore * 0.20 +
     Math.max(0, 100 - riskCount * 25) * 0.15;
 
-  const fallbackAction = (compositeScore >= 45 && marginOfSafety >= -5) ? 'INVEST' : 'PASS';
+  const fallbackAction = (!cannotValue && compositeScore >= 45 && marginOfSafety >= -5) ? 'INVEST' : 'PASS';
 
   // --- Full LLM report generation ---
   let reasoning = '';
@@ -77,7 +80,7 @@ ${risks.map((r) => `- ${r.factor} (severity: ${r.severity}, likelihood: ${r.like
 - Graham Formula Value: ${state.valuation?.grahamValue ? `${sym}${state.valuation.grahamValue.toFixed(2)}` : 'N/A'}
 - DCF Value: ${state.valuation?.dcfValue ? `${sym}${state.valuation.dcfValue.toFixed(2)}` : 'N/A'}
 - Intrinsic Value: ${state.valuation?.intrinsicValue ? `${sym}${state.valuation.intrinsicValue.toFixed(2)}` : 'N/A'}
-- Margin of Safety: ${marginOfSafety.toFixed(1)}%
+- Margin of Safety: ${cannotValue ? 'N/A (no intrinsic value could be calculated, so Graham\'s margin of safety test is not met)' : `${marginOfSafety.toFixed(1)}%`}
 ${state.valuation?.analysis || 'No valuation analysis available.'}
 
 ## Scenario Analysis
@@ -140,7 +143,7 @@ Write with the authority and rigor of a Warren Buffett annual letter. Be specifi
     console.error('[Decision] LLM report generation failed:', err);
     reasoning = generateFallbackDecision(
       name, ticker, currentPrice, fundScore, sentimentScore,
-      marginOfSafety, riskCount, fallbackAction, state
+      cannotValue ? null : marginOfSafety, riskCount, fallbackAction, state
     );
   }
 
@@ -217,7 +220,7 @@ function generateFallbackDecision(
   price: number,
   fundScore: number,
   sentScore: number,
-  mos: number,
+  mos: number | null,
   riskCount: number,
   action: 'INVEST' | 'PASS',
   state: AgentState
@@ -238,18 +241,20 @@ After comprehensive analysis of ${name}'s fundamentals, market sentiment, geopol
 ## Decision: ${actionLabel}
 
 ${action === 'INVEST'
-    ? `The stock presents a compelling opportunity with a ${mos.toFixed(1)}% margin of safety. Graham's fundamental checklist score of ${fundScore}/100 indicates solid financial foundations. ${
+    ? `The stock presents a compelling opportunity with a ${(mos ?? 0).toFixed(1)}% margin of safety. Graham's fundamental checklist score of ${fundScore}/100 indicates solid financial foundations. ${
         hasThreat
           ? `However, due to active geopolitical threats or negative news sentiment, we recommend exercising patience and waiting for an optimal, calmer entry window.`
           : `Market sentiment (${sentScore}/100) suggests the stock is in a healthy accumulation zone.`
       }`
-    : `The current valuation does not offer sufficient margin of safety (${mos.toFixed(1)}%). With a fundamental score of ${fundScore}/100 and ${riskCount} high-severity geopolitical risks, the risk-reward profile is unfavorable. As Graham wrote: "The essence of investment management is the management of risks, not the management of returns."`
+    : `${mos === null ? 'No intrinsic value could be calculated from the available earnings and cash flow, so there is no margin of safety to rely on.' : `The current valuation does not offer sufficient margin of safety (${mos.toFixed(1)}%).`} With a fundamental score of ${fundScore}/100 and ${riskCount} high-severity geopolitical risks, the risk-reward profile is unfavorable. As Graham wrote: "The essence of investment management is the management of risks, not the management of returns."`
   }
 
 ## Key Reasoning (Graham Framework)
 
 ### 1. Margin of Safety
-${mos >= 30
+${mos === null
+    ? '❌ No margin of safety could be calculated: the company has no positive earnings or free cash flow to value, or the figures are unavailable.'
+    : mos >= 30
     ? `✅ At ${mos.toFixed(1)}%, the margin of safety exceeds Graham's minimum 30% threshold, providing a meaningful buffer against estimation errors.`
     : mos >= 0
     ? `⚠️ The ${mos.toFixed(1)}% margin of safety falls below Graham's recommended 30% minimum. This exposes the investor to downside risk if intrinsic value estimates are optimistic.`

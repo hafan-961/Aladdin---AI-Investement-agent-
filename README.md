@@ -18,7 +18,7 @@ Aladdin is a **multi-agent AI system** that performs comprehensive investment an
 
 1. **Data Fetcher** — Works out which company was meant (even when misspelled), then fetches its profile, financial metrics, history, and news
 2. **Fundamental Analyst** — Evaluates against Graham's 10-point defensive investor checklist (P/E, P/B, D/E, current ratio, etc.)
-3. **Sentiment Analyst (Mr. Market)** — Reads news and web search results to describe the market's emotional temperature
+3. **Sentiment Analyst (Mr. Market)** — Scores up to 20 recent headlines as good, bad or neutral news to describe the market's emotional temperature
 4. **Geopolitics & Macro Analyst** — Assesses tariffs, regulations, government policies, and macroeconomic indicators via web search RAG
 5. **Valuation Expert** — Calculates intrinsic value using Graham's Revised Formula & simplified DCF, then computes Margin of Safety
 6. **Final Decision Maker** — Synthesizes all inputs into a hedge-fund-quality investment report with an Invest/Pass verdict
@@ -88,8 +88,8 @@ npm run dev
 | `LLM_FALLBACK_API_KEY` | Optional | Second LLM provider, used when the first one fails (rejected key, rate limit, outage, timeout) |
 | `LLM_FALLBACK_BASE_URL` / `LLM_FALLBACK_MODEL` | Optional | Override the detected endpoint or model of the second provider |
 | `FINNHUB_API_KEY` | Optional | US company profiles and metrics, plus backup quotes and company search |
-| `TAVILY_API_KEY` | Optional | Web search for the RAG steps (Google News is used without it) |
-| `CORPORATE_BOND_YIELD` | Optional | AAA bond yield for the Graham formula (default: `4.4`) |
+| `TAVILY_API_KEY` | Optional | Web search for the RAG steps and private companies (Google News is used without it) |
+| `CORPORATE_BOND_YIELD` | Optional | Fixes the bond yield in the Graham formula for US stocks, instead of the current published one |
 
 > **Note**: Market data is fetched live and needs no key. Without a working LLM key the numbers are still calculated, but the written analysis comes from built-in templates instead of AI.
 
@@ -166,7 +166,7 @@ graph TD
 | `apple`, `TCS`, `share price of apple` | Opens the company directly |
 | `appel`, `tata moters`, `hdfc bnk` | Corrects the spelling and says so above the report |
 | `micosof` | Not certain enough, so it asks "Did you mean Microsoft?" |
-| `stripe` | No stock listing, so it is researched as a private company |
+| `stripe` | No stock listing, so it gets a private company report |
 
 The resolver checks a built-in list of about 100 well-known US and Indian companies, then Yahoo Finance search (Finnhub if Yahoo is down). If neither recognizes the name, it combines Yahoo's fuzzy search, a word-by-word search, and the LLM. No single source is trusted: a match must resemble what was typed, and a company suggested by the LLM must exist in a symbol search.
 
@@ -175,7 +175,7 @@ The resolver checks a built-in list of about 100 well-known US and Indian compan
 1. **Graham's Revised Formula**: `V = EPS × (8.5 + 2g) × 4.4 / Y`
    - 8.5 = P/E for zero-growth company
    - g = expected growth rate
-   - Y = AAA corporate bond yield
+   - Y = current bond yield: AAA corporate bonds for US stocks (St. Louis Fed), the 10-year government bond for Indian stocks (OECD)
 
 2. **Simplified cash-flow value**: `FCF per share × 15 × (1 + 5g)`, with growth capped at 20%. This is a quick stand-in for a full DCF
 
@@ -194,16 +194,21 @@ The resolver checks a built-in list of about 100 well-known US and Indian compan
 | **Browser print API for PDF** | Avoids heavy `@react-pdf/renderer` dependency (which has Node.js compatibility issues in Next.js). Browser print produces clean, styled PDFs |
 | **In-memory chat sessions** | For a take-home assignment, in-memory storage avoids external database dependencies. Production would use Redis/Postgres |
 | **Graham Formula + simplified DCF** | Graham's formula is the core valuation model per requirements. A simplified cash-flow value supplements it. Production would use full WACC/CAPM-based DCF |
-| **Several market data sources** | Yahoo for quotes, StockAnalysis and Finnhub for US fundamentals, Screener.in for Indian fundamentals. No single free source covers both markets |
+| **Several market data sources** | Yahoo for quotes, StockAnalysis for both markets, backed by Finnhub for US stocks and Screener.in for Indian ones. Growth comes from Finnhub (US) and Screener.in (India). Indian figures use the whole group's accounts where the company publishes them |
 | **Tailwind CSS v4** | Latest version with native CSS integration, faster builds, and better DX |
 
 ---
 
 ## 🚧 Current Limitations
 
-- Social media signals are simulated, so the sentiment score is a demo estimate
-- Macro indicators (interest rates, inflation, GDP) are fixed values, not live data
-- Missing financial figures are filled with default values
+- The sentiment score counts good and bad words in headlines, so it can misread unusual wording. Social media is not included
+- Inflation and bond yields are published monthly and GDP yearly, so they lag. A figure that cannot be loaded is left out
+- Private companies get facts, sources and news only, with no valuation or verdict. Without Tavily and the LLM, less is found
+- Figures that no source reports are shown as missing. With no growth figure, the valuation assumes 5% a year; with no price from any source, it uses a placeholder price
+- Companies with losses and negative cash flow cannot be valued, so without the LLM their verdict is always PASS
+- When no yearly history is available, the revenue and earnings charts show estimates
+- The valuation treats the latest 12 months' earnings as normal and recent sales growth as lasting, so one-off gains and mergers can make a stock look cheap
+- No free source publishes India's AAA corporate bond yield. The government bond pays slightly less, which makes Indian stocks look slightly cheaper
 - Chat history is kept in memory and is lost when the server restarts
 
 ---

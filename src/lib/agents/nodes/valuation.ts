@@ -9,9 +9,7 @@
 
 import { createLLM } from '../llm';
 import type { AgentState, ValuationAnalysis, FinancialMetrics } from '../state';
-
-// Default AAA corporate bond yield (as recommended in Graham's formula)
-const DEFAULT_BOND_YIELD = parseFloat(process.env.CORPORATE_BOND_YIELD || '4.4');
+import { fetchBondYield, type BondYield } from '../../api/macro';
 
 /**
  * valuationNode – Intrinsic value estimation & Margin of Safety.
@@ -27,7 +25,8 @@ export async function valuationNode(state: AgentState): Promise<Partial<AgentSta
   const ticker = state.company?.ticker || state.query;
 
   // --- Graham Formula Valuation ---
-  const grahamValue = calculateGrahamValue(metrics);
+  const bondYield = await fetchBondYield(state.company?.currency);
+  const grahamValue = calculateGrahamValue(metrics, bondYield.value);
 
   // --- DCF Valuation ---
   const dcfValue = calculateDCF(metrics, currentPrice);
@@ -46,8 +45,7 @@ export async function valuationNode(state: AgentState): Promise<Partial<AgentSta
     : null;
 
   // --- Scenario Analysis ---
-  const isPrivate = state.company?.exchange === 'PRIVATE';
-  const scenarios = buildScenarios(currentPrice, intrinsicValue, metrics, isPrivate);
+  const scenarios = buildScenarios(currentPrice, intrinsicValue, metrics);
   // --- LLM qualitative analysis ---
   let analysis = '';
   try {
@@ -56,25 +54,11 @@ export async function valuationNode(state: AgentState): Promise<Partial<AgentSta
 
 
     const sym = state.company?.currency === 'INR' ? '₹' : '$';
-    const prompt = isPrivate ? `You are a private equity valuation analyst.
-
-Analyze comparable multiples and valuation methodologies for the private company ${name} (${ticker}):
-- Stated Valuation/Estimate: ${state.company?.marketCap ? sym + (state.company.marketCap / 1e6).toFixed(1) + 'M' : 'Undisclosed'}
-- Sector: ${state.company?.sector}
-- Industry: ${state.company?.industry}
-
-Provide a valuation assessment (3-4 paragraphs):
-1. Comparable multiples analysis (e.g. Enterprise Value-to-Sales multiples of public peers)
-2. Venture valuation models (such as discount to public peers for illiquidity)
-3. Stated valuation check vs industry norms
-4. Risk-reward asymmetry across comparable peer multiples (Bull: 15.0x Sales, Base: 10.0x Sales, Bear: 5.0x Sales)
-
-Reference standard private equity concepts like illiquidity discount and EV/Revenue multiples.`
-    : `You are a valuation expert following Benjamin Graham's principles.
+    const prompt = `You are a valuation expert following Benjamin Graham's principles.
 
 Company: ${name} (${ticker})
 Current Price: ${sym}${currentPrice.toFixed(2)}
-Graham Formula Value: ${grahamValue ? `${sym}${grahamValue.toFixed(2)}` : 'N/A'}
+Graham Formula Value: ${grahamValue ? `${sym}${grahamValue.toFixed(2)}` : 'N/A'}, with a bond yield of ${bondYield.value}% (${bondYield.label})
 DCF Value: ${dcfValue ? `${sym}${dcfValue.toFixed(2)}` : 'N/A'}
 Blended Intrinsic Value: ${intrinsicValue ? `${sym}${intrinsicValue.toFixed(2)}` : 'N/A'}
 Margin of Safety: ${marginOfSafety ? `${marginOfSafety.toFixed(1)}%` : 'N/A'}
@@ -119,9 +103,7 @@ Grounding requirements:
   } catch (err) {
     console.error('[Valuation] LLM analysis failed:', err);
     const sym = state.company?.currency === 'INR' ? '₹' : '$';
-    analysis = isPrivate
-      ? generatePrivateFallbackValuation(name, state.company?.marketCap || 0, sym)
-      : generateFallbackValuation(name, currentPrice, grahamValue, dcfValue, intrinsicValue, marginOfSafety, sym);
+    analysis = generateFallbackValuation(name, currentPrice, grahamValue, dcfValue, intrinsicValue, marginOfSafety, bondYield, sym);
   }
 
   const result: ValuationAnalysis = {
@@ -142,17 +124,14 @@ Grounding requirements:
 // V = EPS × (8.5 + 2g) × 4.4 / Y
 // ============================================
 
-function calculateGrahamValue(m: FinancialMetrics): number | null {
+function calculateGrahamValue(m: FinancialMetrics, Y: number): number | null {
   const eps = m.eps;
   if (!eps || eps <= 0) return null;
 
   // g = expected annual growth rate (%) — use revenue growth as proxy, capped at 15%
   const g = Math.min((m.revenueGrowth || 0.05) * 100, 15);
 
-  // Y = current AAA corporate bond yield
-  const Y = DEFAULT_BOND_YIELD;
-
-  // Graham's revised formula
+  // Y = what a safe bond pays today, in percent. Graham's own baseline was 4.4.
   const value = (eps * (8.5 + 2 * g) * 4.4) / Y;
 
   return Math.max(0, value);
@@ -209,25 +188,8 @@ function calculateDCF(m: FinancialMetrics, currentPrice: number): number | null 
 function buildScenarios(
   currentPrice: number,
   intrinsicValue: number | null,
-  m: FinancialMetrics,
-  isPrivate = false
+  m: FinancialMetrics
 ): ValuationAnalysis['scenarios'] {
-  if (isPrivate) {
-    return {
-      bull: {
-        price: 15.0,
-        reasoning: "Bull Case assumes strong industry tailwinds, customer retention > 95%, and high valuation multiples aligned with top-tier VC deals. Implies a 15.0x forward sales multiple.",
-      },
-      base: {
-        price: 10.0,
-        reasoning: "Base Case assumes steady execution, stable private financing pathways, and average industry peer valuations. Implies a 10.0x sales multiple.",
-      },
-      bear: {
-        price: 5.0,
-        reasoning: "Bear Case assumes decelerating revenue growth, customer churn, or down-round financing due to tight venture capital markets. Implies a 5.0x sales multiple.",
-      },
-    };
-  }
   const iv = intrinsicValue || currentPrice;
   const growth = m.revenueGrowth || 0.05;
 
@@ -254,13 +216,14 @@ function generateFallbackValuation(
   dcf: number | null,
   intrinsic: number | null,
   mos: number | null,
+  bondYield: BondYield,
   sym = '$'
 ): string {
   return `## Valuation Analysis: ${name}
 
 ### Graham Formula Valuation
 ${graham
-    ? `Using Graham's revised formula V = EPS × (8.5 + 2g) × 4.4/Y, the estimated intrinsic value is **${sym}${graham.toFixed(2)}** per share. ${
+    ? `Using Graham's revised formula V = EPS × (8.5 + 2g) × 4.4/Y, with a bond yield of ${bondYield.value.toFixed(2)}% (${bondYield.label}), the estimated intrinsic value is **${sym}${graham.toFixed(2)}** per share. ${
         graham > currentPrice
           ? `This suggests the stock is trading at a **${((1 - currentPrice / graham) * 100).toFixed(1)}% discount** to Graham's estimate — a potentially attractive entry point.`
           : `The current price of ${sym}${currentPrice.toFixed(2)} exceeds Graham's estimate by ${((currentPrice / graham - 1) * 100).toFixed(1)}%, suggesting the stock may be overvalued by Graham's standards.`
@@ -294,25 +257,4 @@ ${intrinsic && intrinsic > currentPrice
     ? `The stock appears **overvalued** by ${((currentPrice / intrinsic - 1) * 100).toFixed(1)}%.`
     : ''
   }`;
-}
-
-// ============================================
-// Private PE/VC Valuation Fallbacks
-// ============================================
-
-function generatePrivateFallbackValuation(name: string, marketCap: number, sym = '$'): string {
-  return `## Private Valuation Assessment: ${name}
-
-### Comparable Multiples Valuation
-Since ${name} is a private unlisted entity, it does not trade on public exchanges, and direct price-to-earnings (P/E) or price-to-book (P/B) ratios are not available. Valuation must be derived from comparable transactions and revenue multiples of listed industry peers.
-
-### PE/VC Funding Assessment
-* **Stated Valuation Estimate:** ${marketCap ? `${sym}${(marketCap / 1e6).toFixed(1)}M` : 'Undisclosed / Early Stage'}.
-* **Comparable Revenue Multiples:** Private enterprise peers in this sector generally trade at:
-  * **Bull Case Multiple:** 15.0x Revenue (for industry-leading growth and high customer retention).
-  * **Base Case Multiple:** 10.0x Revenue (standard market multiples for stable growth).
-  * **Bear Case Multiple:** 5.0x Revenue (discounted multiple due to growth deceleration or high churn).
-
-### Illiquidity Discount
-Investors backing unlisted shares typically apply a 20% to 30% illiquidity discount compared to public equivalents to reflect the lack of secondary market trading.`;
 }

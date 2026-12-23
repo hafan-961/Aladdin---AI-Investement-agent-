@@ -13,6 +13,8 @@ interface SentimentGaugeProps {
 
 export function SentimentGauge({ sentiment }: SentimentGaugeProps) {
   const score = sentiment.sentimentScore;
+  const { positive, negative, neutral } = sentiment.headlines;
+  const total = positive + negative + neutral;
 
   // React state to react dynamically to dark mode class changes
   const [isDark, setIsDark] = useState(false);
@@ -58,8 +60,10 @@ export function SentimentGauge({ sentiment }: SentimentGaugeProps) {
               {mood.label}
             </span>
             <p className="text-xs text-[#5f6368] dark:text-[#bdc1c6] mt-2">
-              {score <= 25 ? 'Market is fearful — potential buying opportunity per Graham.'
-                : score <= 50 ? 'Market sentiment is cautious.'
+              {total === 0 ? 'Not enough news to judge the mood.'
+                : score <= 25 ? 'Market is fearful — potential buying opportunity per Graham.'
+                : score < 45 ? 'Market sentiment is cautious.'
+                : score <= 55 ? 'Good and bad news are about balanced.'
                 : score <= 75 ? 'Market is optimistic — exercise caution.'
                 : 'Market is euphoric — Graham advises defensive positioning.'}
             </p>
@@ -91,33 +95,12 @@ export function SentimentGauge({ sentiment }: SentimentGaugeProps) {
           </div>
         </div>
 
-        {/* Social Signals */}
-        <div className="border-t border-[#eeeeee] dark:border-[#3c4043] pt-4">
-          <p className="text-xs font-medium text-[#5f6368] dark:text-[#bdc1c6] mb-3">Social Signals</p>
-          <div className="space-y-2">
-            {sentiment.socialMentions.map((s, i) => (
-              <div key={i} className="flex items-center justify-between py-1.5">
-                <span className="text-[13px] text-[#5f6368] dark:text-[#bdc1c6]">{s.platform}</span>
-                <div className="flex items-center gap-3">
-                  <div className="w-24 h-1.5 rounded-full bg-[#f1f3f4] dark:bg-[#303134] overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all duration-500"
-                      style={{
-                        width: `${Math.max(10, s.sentiment * 100)}%`,
-                        backgroundColor: s.sentiment > 0.5
-                          ? (isDark ? '#81c995' : '#34a853')
-                          : s.sentiment > 0.2
-                          ? (isDark ? '#fdd663' : '#fbbc04')
-                          : (isDark ? '#f28b82' : '#c5221f'),
-                      }}
-                    />
-                  </div>
-                  <span className="text-xs text-[#9aa0a6] dark:text-[#80868b] w-16 text-right">{s.volume} posts</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        {/* Where the score comes from */}
+        <p className="border-t border-[#eeeeee] dark:border-[#3c4043] pt-4 text-[13px] text-[#5f6368] dark:text-[#bdc1c6]">
+          {total > 0
+            ? `Based on ${total} recent headline${total === 1 ? '' : 's'}: ${positive} positive, ${negative} negative, ${neutral} neutral.`
+            : 'No recent headlines were found, so this score only means “no signal”.'}
+        </p>
       </div>
     </div>
   );

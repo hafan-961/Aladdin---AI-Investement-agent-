@@ -86,7 +86,8 @@ export interface SentimentAnalysis {
   overallSentiment: 'extreme_fear' | 'fear' | 'neutral' | 'greed' | 'extreme_greed';
   sentimentScore: number; // 0 – 100  (0 = extreme fear)
   newsItems: NewsItem[];
-  socialMentions: { platform: string; sentiment: number; volume: number }[];
+  /** How many recent headlines read as good, bad or neither. */
+  headlines: { positive: number; negative: number; neutral: number };
   analysis: string;
 }
 
@@ -134,6 +135,32 @@ export interface InvestmentDecision {
   reasoning: string; // Full markdown report
   sources: { title: string; url: string; confidence: number }[];
   disclaimer: string;
+}
+
+// ============================================
+// Private Companies
+// ============================================
+
+export interface PrivateCompanyFact {
+  label: string;
+  value: string;
+  source: string;
+  url: string;
+}
+
+/** What was found about an unlisted company. It has no valuation and no verdict. */
+export interface PrivateCompanyReport {
+  overview: { text: string; source: string; url: string } | null;
+  facts: PrivateCompanyFact[];
+  excerpts: { text: string; title: string; url: string }[];
+  newsItems: NewsItem[];
+  /** True when too little was found to describe the company. */
+  isLimited: boolean;
+  /** True when web search did not answer, so more may exist than is shown. */
+  searchFailed: boolean;
+  /** Why there is no verdict. */
+  note: string;
+  markdown: string;
 }
 
 // ============================================
@@ -196,8 +223,9 @@ export interface AgentState {
   geopolitics: GeopoliticsAnalysis | null;
   valuation: ValuationAnalysis | null;
 
-  // -- Final output --
+  // -- Final output: a decision for listed companies, a report for private ones --
   decision: InvestmentDecision | null;
+  privateReport: PrivateCompanyReport | null;
 
   // -- Meta --
   scrapedUrls?: { title: string; url: string; confidence: number }[];
@@ -221,6 +249,7 @@ export function createInitialState(query: string, lookup: CompanyLookup = {}): A
     geopolitics: null,
     valuation: null,
     decision: null,
+    privateReport: null,
     scrapedUrls: [],
     errors: [],
     status: 'idle',

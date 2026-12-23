@@ -203,7 +203,7 @@ export default function Home() {
 
       {/* Chat Sidebar */}
       {appState === 'result' && result && (
-        <ChatSidebar reportContext={result.decision?.reasoning} />
+        <ChatSidebar reportContext={result.privateReport?.markdown ?? result.decision?.reasoning} />
       )}
     </main>
   );

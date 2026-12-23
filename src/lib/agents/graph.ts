@@ -5,6 +5,7 @@
 // Directed Acyclic Graph:
 //
 //   START → Fetcher → [Fundamentals | Sentiment | Geopolitics | Valuation] → Decision → END
+//                └──→ private company: report of what was found → END
 //
 // The four analyst nodes only depend on the fetcher, so they run at the
 // same time (Promise.all).  The decision node waits for all of them and
@@ -52,6 +53,12 @@ export async function runInvestmentAnalysis(
   // Bail out early if we couldn't even resolve the ticker
   if (state.status === 'error') {
     console.error('[Graph] Aborting — fetcher returned error state');
+    return state;
+  }
+
+  // Private companies get a report of what was found instead of the stock analysis
+  if (state.privateReport) {
+    console.log(`[Alladin] ✅ Private company report ready: ${state.company?.name}`);
     return state;
   }
 

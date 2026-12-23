@@ -647,7 +647,7 @@ export async function fetchFinancialMetrics(ticker: string): Promise<FinancialMe
   if (saData?.['Debt / Equity']) {
     debtToEquity = parseFloat(saData['Debt / Equity'].replace(/[^\d.-]/g, ''));
   } else if (finnhubMetrics?.['totalDebt/totalEquityQuarterly'] !== undefined) {
-    debtToEquity = Number(finnhubMetrics['totalDebt/totalEquityQuarterly']) / 100;
+    debtToEquity = Number(finnhubMetrics['totalDebt/totalEquityQuarterly']); // already a ratio
   } else if (isINR && screenerData?.balanceSheet) {
     const borrowingsKey = Object.keys(screenerData.balanceSheet).find(k => k.startsWith('Borrowings'));
     const borrowings = borrowingsKey ? screenerData.balanceSheet[borrowingsKey] : 0;
@@ -725,6 +725,10 @@ export async function fetchFinancialMetrics(ticker: string): Promise<FinancialMe
     bookValuePerShare = Number(finnhubMetrics.bookValuePerShareAnnual);
   }
 
+  // Revenue Growth: Finnhub reports percent (7.7), the app works with fractions (0.077)
+  const growthPercent = finnhubMetrics?.revenueGrowth3Y;
+  const revenueGrowth = typeof growthPercent === 'number' ? growthPercent / 100 : 0.08;
+
   return {
     peRatio: pe || null,
     pbRatio: pb || null,
@@ -734,7 +738,7 @@ export async function fetchFinancialMetrics(ticker: string): Promise<FinancialMe
     currentRatio,
     freeCashFlow,
     profitMargin,
-    revenueGrowth: finnhubMetrics?.revenueGrowth3Y || 0.08,
+    revenueGrowth,
     dividendYield: divYield || null,
     marketCap: mktCap,
     bookValuePerShare,

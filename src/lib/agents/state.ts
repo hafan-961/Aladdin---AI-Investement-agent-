@@ -19,7 +19,7 @@ export interface FinancialMetrics {
   currentRatio: number | null;
   freeCashFlow: number | null;
   profitMargin: number | null;
-  revenueGrowth: number | null;
+  revenueGrowth: number | null; // fraction: 0.08 = 8% (the other rates are in percent)
   dividendYield: number | null;
   marketCap: number | null;
   bookValuePerShare: number | null;
